@@ -160,8 +160,8 @@ int cfg_save (void)
     a = "sramboot="; while (*a) tail[n++] = *a++; tail[n++] = (char) ('0' + s_SramBoot); tail[n++] = '\n';
     if (s_Board) { a = "board="; while (*a) tail[n++] = *a++; tail[n++] = (char) ('0' + s_Board); tail[n++] = '\n'; }
     if (!s_SMI)  { a = "smi=0\n"; while (*a) tail[n++] = *a++; }
-    ok = ok && f_write (&f, tail, n, &bw) == FR_OK;
     if (s_PSRAM != 1) { a = "psram="; while (*a) tail[n++] = *a++; { char d[8]; unsigned k = 0, v = s_PSRAM; do { d[k++] = (char) ('0' + v % 10); v /= 10; } while (v); while (k) tail[n++] = d[--k]; } tail[n++] = '\n'; }
+    ok = ok && f_write (&f, tail, n, &bw) == FR_OK;
     for (unsigned id = 0; id < 7; id++)
     {
         if (!s_VScsi[id][0]) continue;

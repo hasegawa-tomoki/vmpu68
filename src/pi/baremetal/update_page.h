@@ -35,7 +35,7 @@ button.ico{margin:0;padding:5px 7px;line-height:0;display:inline-flex;align-item
 #progfill{height:100%;width:0;background:#7ec8ff;transition:width .3s}
 #proglog{font:12px/1.5 ui-monospace,monospace;color:#9aa;white-space:pre-wrap;max-height:160px;overflow:auto}
 .err{color:#ff7b72}.ok{color:#7ee787}
-#msg{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);background:#333c;padding:8px 16px;border-radius:6px;display:none;z-index:30}
+#msg{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);background:#333c;padding:8px 16px;border-radius:6px;display:none;z-index:30}#rbbg{position:fixed;inset:0;background:#14161ae6;display:none;z-index:50;align-items:center;justify-content:center;flex-direction:column;gap:14px;font-size:15px;color:#e8e8e8}#rbbg.show{display:flex}#rbbg .sp{width:28px;height:28px;border:3px solid #3f5378;border-top-color:#9fb6e0;border-radius:50%;animation:rbspin 1s linear infinite}@keyframes rbspin{to{transform:rotate(360deg)}}#rbbg .sub{font-size:13px;color:#9aa}#dlgbg{position:fixed;inset:0;background:#0008;display:none;z-index:40;align-items:center;justify-content:center}#dlgbg.show{display:flex}#dlg{background:#20242c;border:1px solid #3f5378;border-radius:10px;padding:18px 20px 14px;min-width:300px;max-width:90vw;box-shadow:0 12px 40px #000a}#dlg .t{font-size:14px;line-height:1.6;margin-bottom:14px;white-space:pre-line}#dlg .b{display:flex;justify-content:flex-end;gap:8px}#dlg button{margin:0;padding:6px 16px}#dlg button.ok{background:#31405a;color:#fff;font-weight:600}#dlg button.ok:focus{outline:2px solid #6f8ab8;outline-offset:1px}#dlg button.cancel{background:#2a3446;color:#cbd}
 .tabs{display:flex;gap:6px;margin:14px 0 0}.tabs button{background:#20242c;color:#9aa;border-radius:8px 8px 0 0;padding:8px 18px;margin:0;font-size:14px}.tabs button.on{background:#31405a;color:#fff;font-weight:600}.tabs+div>.card:first-child,.tabs+div>div:first-child>.card{border-top-left-radius:0}
 #vsdev .row{display:flex;justify-content:space-between;align-items:center;padding:5px 0;min-height:32px;border-bottom:1px solid #2a2f38;font-size:13px}#vsdev .row:last-child{border-bottom:0}#vsdev .idlabel{color:#7ec8ff;font-weight:600;display:inline-block;width:52px}
 #vsfiles div.row,#vspkbody .peer{display:flex;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px solid #2a2f38;font-size:13px}#vsfiles .fn{cursor:default;word-break:break-all}#vsfiles .dir{color:#7ec8ff;cursor:pointer}#vsfiles .dir:hover{text-decoration:underline}
@@ -101,6 +101,8 @@ a.btn{display:inline-block;background:#31405a;color:#e8e8e8;border-radius:5px;pa
 <div id="peers"><span class="meta">...</span></div></div>
 </main>
 <div id="msg"></div>
+<div id="rbbg"><div class="sp"></div><div id="rbtext">VMPU68 を再起動しています…</div><div class="sub" id="rbsub">X68000 はリセット状態で待機し、VMPU68 が戻ると起動します(20〜30 秒)</div></div>
+<div id="dlgbg"><div id="dlg" role="dialog" aria-modal="true"><div class="t" id="dlgtext"></div><div class="b"><button class="cancel" id="dlgcancel">キャンセル</button><button class="ok" id="dlgok">OK</button></div></div></div>
 <div id="ctxmenu" style="display:none"></div>
 <div id="vsmodal" style="position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:25"></div>
 <div id="imgmodal" style="position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:18"><div class="card" id="imgview"></div></div>
@@ -118,6 +120,7 @@ const $=s=>document.querySelector(s);
 
 function setSeg(j){try{if(j.mhz_limit!==undefined){const v=[10,16,24].includes(j.mhz_limit)?j.mhz_limit:0;document.querySelectorAll('#segspd button').forEach(b=>b.classList.toggle('on',+b.dataset.v===v))}if(j.wb!==undefined){document.querySelectorAll('#segwb button').forEach(b=>b.classList.toggle('on',+b.dataset.v===(j.wb?1:0)))}if(j.jit!==undefined){document.querySelectorAll('#segjit button').forEach(b=>b.classList.toggle('on',+b.dataset.v===(j.jit?1:0)))}if(j.sramboot!==undefined){document.querySelectorAll('#segsb button').forEach(b=>b.classList.toggle('on',+b.dataset.v===(j.sramboot?1:0)))}if(j.board!==undefined){$("#rowsmi").style.display=j.board===2?"":"none"}if(j.psram_present!==undefined){$("#rowpsram").style.display=(j.board===2&&j.psram_present)?"":"none"}if(j.onboard_mb!==undefined){const ob=j.onboard_mb||2;$("#psramob").textContent=ob+"MB";const sel=$("#selpsram");const want=[];for(let m=0;m<=12-ob;m+=2)want.push(m);if(sel.options.length!==want.length){sel.innerHTML=want.map(m=>`<option value="${m===12-ob?1:m}">${m===0?"なし":m}</option>`).join("")}if(j.psram_cfg!==undefined){const v=(j.psram_cfg===1||j.psram_cfg>=12-ob)?1:j.psram_cfg;sel.value=String(v)}}if(j.smi!==undefined){document.querySelectorAll('#segsmi button').forEach(b=>b.classList.toggle('on',+b.dataset.v===(j.smi?1:0)))}}catch(e){}}
 async function cfgSet(k,v){try{const j=await(await fetch(`/api/config?${k}=${v}`,{cache:"no-store"})).json();if(j.ok){setSeg(j)}else msg("設定に失敗しました"+(j.error?": "+j.error:""))}catch(e){msg("設定に失敗しました: "+e)}}
+function ask(t,ok){return new Promise(r=>{const bg=$("#dlgbg"),okb=$("#dlgok"),cb=$("#dlgcancel");$("#dlgtext").textContent=t;okb.textContent=ok||"OK";const done=v=>{bg.classList.remove("show");document.removeEventListener("keydown",kd);okb.onclick=cb.onclick=bg.onclick=null;r(v)};const kd=e=>{if(e.key==="Enter"){e.preventDefault();done(true)}else if(e.key==="Escape"){e.preventDefault();done(false)}};okb.onclick=()=>done(true);cb.onclick=()=>done(false);bg.onclick=e=>{if(e.target===bg)done(false)};document.addEventListener("keydown",kd);bg.classList.add("show");setTimeout(()=>okb.focus(),0)})}
 function msg(t){const m=$("#msg");m.textContent=t;m.style.display="block";setTimeout(()=>m.style.display="none",2500)}
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const sum=a=>{let s=0;for(const b of a)s=(Math.imul(s,31)+b)>>>0;return s};
@@ -137,7 +140,7 @@ function nameDlg(){$("#namein").value=curName;$("#namemodal").style.display="fle
 function nameHide(){$("#namemodal").style.display="none"}
 async function nameSave(){const v=$("#namein").value.trim();if(new TextEncoder().encode(v).length>31){msg("ホスト名が長すぎます(31 バイトまで)");return}
  try{const j=await(await fetch(`/api/config?name=${encodeURIComponent(v)}`,{cache:"no-store"})).json();if(j.ok){nameHide();msg(`ホスト名を「${j.name||"vmpu68"}」にしました`);st().then(info).catch(()=>{})}else msg("設定に失敗しました")}catch(e){msg("設定に失敗しました: "+e)}}
-async function doReboot(){if(!confirm("VMPU68とX68000を再起動します。よろしいですか？"))return;msg("再起動しています...");try{await fetch("/api/reboot")}catch(e){}}
+async function doReboot(){if(!await ask("VMPU68とX68000を再起動します。よろしいですか？","再起動"))return;$("#rbbg").classList.add("show");try{await fetch("/api/reboot",{cache:"no-store"})}catch(e){}const t0=Date.now();let gone=false;while(Date.now()-t0<180000){await new Promise(r=>setTimeout(r,2000));try{const j=await(await fetch("/api/status",{cache:"no-store"})).json();if(gone||j.uptime<60){$("#rbtext").textContent="VMPU68 が起動しました。読み込み直します…";await new Promise(r=>setTimeout(r,800));location.reload();return}}catch(e){gone=true;$("#rbsub").textContent="VMPU68 の応答を待っています… "+Math.round((Date.now()-t0)/1000)+" 秒"}}$("#rbtext").textContent="VMPU68 から応答がありません";$("#rbsub").textContent="電源や Wi-Fi を確認してください(このページを再読み込みすると状態を確認できます)"}
 // ---- firmware ----
 let file=null,hdr=null,busy=false;
 async function fwPick(){file=$("#fwfile").files[0];hdr=null;$("#fwapply").disabled=true;if(!file)return;
@@ -156,7 +159,7 @@ async function put(a){const q="path="+encodeURIComponent("SD:/update.vpk");let o
 function progHide(){$("#progmodal").style.display="none"}
 const act=v=>v==="same"?"同じ(省略)":v==="none"?"なし":"書換え";
 async function fwApply(){if(!file||!hdr)return;
- if(!confirm("ファームウェアを更新して再起動します。X68000 が動作中の場合は停止します。よろしいですか？"))return;
+ if(!await ask("ファームウェアを更新して再起動します。X68000 が動作中の場合は停止します。よろしいですか？","更新"))return;
  busy=true;stopScan=true;$("#fwapply").disabled=true;$("#progx").disabled=true;$("#proglog").innerHTML="";bar(0);$("#progmodal").style.display="flex";
  try{const a=new Uint8Array(await file.arrayBuffer());log(`${hdr.label} をアップロード中...`);await put(a);log("アップロード完了、インストール開始","ok");
   const r=await(await fetch(`/api/update?mode=${$("#trymode").checked?"try":"stable"}&force=${$("#force").checked?1:0}`)).json();
