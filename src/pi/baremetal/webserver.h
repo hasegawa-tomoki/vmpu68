@@ -71,3 +71,4 @@ private:
 };
 
 #endif
+boolean vmpu68_psram_on (void);                   // core 2.1: PSRAM window mapped (kernel.cpp)

@@ -50,6 +50,9 @@ static volatile boolean  s_emu_run;            // erun: free-running emulator (c
 static volatile boolean  s_auto = TRUE;        // supervise X68000 power/reset and run automatically
 static boolean           s_x68_on;             // PLL locked = X68000 clock present
 static boolean           s_fpga_frozen;        // FPGA answers but its clock is stopped (2.x with the X68000 off): waiting, not re-initialising
+static boolean           s_psram_on;           // core 2.1: the PSRAM window is mapped above the onboard RAM
+static char              s_psram_scan[64] = "not run";   // last PSRAM window scan: "passed" or why it failed (console 'psram')
+boolean vmpu68_psram_on (void) { return s_psram_on; }
 
 // X68000 supervision state (main loop; here so that "auto" can show it)
 static struct {
@@ -583,7 +586,7 @@ int vmpu68_sramboot_set (int on, boolean save)
 const char *vmpu68_hw_rev (void)
 {
     if (cfg_hw ()[0]) return cfg_hw ();
-    return vmpu68_board_id () == 1 ? "1.0" : "2.0";     // the built 2.x boards are core 2.0 (the 2.0.1 schematic was never made); 2.1 (PSRAM) is not detectable yet: hw=2.1 in vmpu68.cfg
+    return vmpu68_board_id () == 1 ? "1.0" : vmpu68_psram_on () ? "2.1" : "2.0";   // 2.x: a working PSRAM window tells 2.1 from 2.0 (the 2.0.1 schematic was never made); hw=2.1 in vmpu68.cfg
 }
 
 // Runtime settings (Web UI /api/config, VMPU68.X through the information
@@ -2559,6 +2562,88 @@ static int exec_cmd (const char *line, put_fn out, void *ctx,
         int r = was ? hw_set_smi (1) : 0;
         R.Format ("smi flags %u: %s\r\n", vmpu68_smi_get_flags (), r == 0 ? (was ? "on, FPGA answers" : "set (SMI off)") : "the FPGA did not answer - back to GPIO");
     }
+    else if (p[0] == 'd' && p[1] == 'm' && p[2] == 'a' && p[3] == 't')   // dmat <src> <dst> <words> [c]: time a DMAC ch2 memory-to-memory transfer (c = cycle steal, else burst)
+    {
+        p += 4;
+        unsigned src = parse_num (p), dst = parse_num (p), words = parse_num (p);
+        while (*p == ' ') p++;
+        int cs = (*p == 'c');
+        const unsigned CH = 0xE84080u;                     // HD63450 channel 2 (the user channel, IOCS _DMAMOVE)
+        hw_bus_write (CH + 0x00, 0, 0xFF);                 // CSR: clear
+        hw_bus_write (CH + 0x04, 0, cs ? 0x88 : 0x08);     // DCR: cycle steal / burst, 68000 dual-address, 16-bit port
+        hw_bus_write (CH + 0x05, 0, cs ? 0x10 : 0x11);     // OCR: memory -> device, word, auto-request (limited / max rate)
+        hw_bus_write (CH + 0x06, 0, 0x05);                 // SCR: MAR++, DAR++
+        hw_bus_write (CH + 0x0A, 1, (uint16_t) words);
+        hw_bus_write (CH + 0x0C, 1, (uint16_t) (src >> 16)); hw_bus_write (CH + 0x0E, 1, (uint16_t) src);
+        hw_bus_write (CH + 0x14, 1, (uint16_t) (dst >> 16)); hw_bus_write (CH + 0x16, 1, (uint16_t) dst);
+        hw_bus_write (CH + 0x29, 0, 0x05); hw_bus_write (CH + 0x31, 0, 0x05); hw_bus_write (CH + 0x2D, 0, 0x03);
+        unsigned t0 = CTimer::GetClockTicks ();
+        hw_bus_write (CH + 0x07, 0, 0x80);                 // CCR: STR
+        uint16_t csr = 0; unsigned polls = 0;
+        do { CTimer::SimpleusDelay (200); hw_bus_read (CH + 0x00, 0, &csr); polls++; } while (!(csr & 0x80) && polls < 50000);
+        unsigned us = CTimer::GetClockTicks () - t0;
+        uint16_t cer = 0; hw_bus_read (CH + 0x01, 0, &cer);
+        R.Format ("dmat %06X -> %06X x%u (%s): %u us = %u ns/word, CSR %02X CER %02X (%u polls)\r\n",
+                  src, dst, words, cs ? "cycle steal" : "burst", us, words ? us * 1000 / words : 0, csr & 0xFF, cer & 0xFF, polls);
+    }
+    else if (p[0] == 's' && p[1] == 'l' && p[2] == 'd')    // sld [c]: PSRAM slave-path debug counters (c = clear first)
+    {
+        p += 3;
+        while (*p == ' ') p++;
+        if (*p == 'c') { hw_slave_dbg (7, 1); hw_slave_dbg (0, 0); R = "slave debug: counters cleared\r\n"; }
+        else
+        {
+            unsigned pg[8];
+            for (unsigned i = 1; i < 8; i++) pg[i] = hw_slave_dbg (i, 0);
+            hw_slave_dbg (0, 0);
+            R.Format ("slave debug: DTACKs %u (mod 256) | AS negated for only 1/2/3/4-6 clocks: %u/%u/%u/%u | DTACK after a short negation %u (last word served %04X) | own while busy %u | last 1-clock negation %u clocks after DTACK\r\n",
+                      pg[3], pg[1] >> 4, pg[1] & 15, pg[2] >> 4, pg[2] & 15, pg[4] >> 4, (pg[5] << 8) | pg[6], pg[4] & 15, pg[7]);
+        }
+    }
+    else if (p[0] == 'd' && p[1] == 't' && p[2] == 'k')    // dtk [0|1]: core 2.1 DTACK driver self test (Q4 -> bus DTACK) seen through the FPGA's own DTACK input
+    {
+        p += 3;
+        while (*p == ' ') p++;
+        if (*p == '1')
+        {
+            emu_quiesce ();
+            int r = hw_dtack_test (1);
+            R.Format ("dtack test: holding DTACK low (emulator stopped, 'dtk 0' releases) - DTACK input %s\r\n",
+                      r == 1 ? "LOW: the driver reaches the bus" : r == 0 ? "HIGH: the driver does NOT reach the bus" : "n/a (mock)");
+        }
+        else if (*p == '0')
+        {
+            hw_dtack_test (0);
+            s_emu_run = TRUE; DataSyncBarrier ();
+            R = "dtack test: released, emulator running\r\n";
+        }
+        else
+        {
+            emu_quiesce ();
+            int r = hw_dtack_test (1);
+            hw_dtack_test (0);
+            s_emu_run = TRUE; DataSyncBarrier ();
+            R.Format ("dtack test: DTACK input %s\r\n",
+                      r == 1 ? "LOW while driving - Q4 reaches the CPU socket DTACK (socket wiring)" : r == 0 ? "HIGH while driving - expected with the EXDTACK (R24 / slot A35) wiring: the ASA only forwards it inside a bus cycle, so check with a DMA transfer and 'sld' instead" : "n/a (mock)");
+        }
+    }
+    else if (p[0] == 'p' && p[1] == 's' && p[2] == 'r')    // psram: core 2.1 PSRAM window state
+    {
+        unsigned b, t; int en, sl, pa;
+        hw_psram_get (&b, &t, &en, &sl, &pa);
+        R.Format ("psram: diag bit %u (1.0.0 bitstreams: always 1), scan %s, window %s %u-%u (64 KB blocks %02X-%02X), slave %s, passive %s, cfg psram=%u\r\n",
+                  hw_psram_present () ? 1u : 0u, s_psram_scan, en ? "on" : "off", b >> 4, t >> 4, b, t,
+                  sl ? "on" : "off", pa ? "on" : "off", cfg_psram ());
+    }
+    else if (p[0] == 'p' && p[1] == 'a' && p[2] == 's' && p[3] == 's')    // passive 0|1: riser 2.0 experiment - the FPGA stops driving the bus (a real CPU runs)
+    {
+        p += 7;
+        while (*p == ' ') p++;
+        unsigned b, t; int en, sl, pa;
+        hw_psram_get (&b, &t, &en, &sl, &pa);
+        if (*p >= '0' && *p <= '9') { emu_quiesce (); hw_psram_cfg (b, t, en, sl, parse_num (p) ? 1 : 0); hw_psram_get (&b, &t, &en, &sl, &pa); }
+        R.Format ("passive %s (the emulator is stopped while on)\r\n", pa ? "on" : "off");
+    }
     else if (p[0] == 's' && p[1] == 'm' && p[2] == 'i' && p[3] == 'd')    // smid <ns>: spin before the first DONE poll of an SMI read
     {
         p += 4;
@@ -3589,6 +3674,58 @@ static uint32_t probe_main_ram (void)
     return size;
 }
 
+// core 2.1 PSRAM window scan: map [base, 12 MB) and check that the window
+// really stores data.  The CTRL diagnostics bit (VDIAG_PSRAM) is not enough:
+// on bitstreams before 1.1 the same bit was 'armed' and reads 1, so a 2.0.1
+// board on 1.0.0 looked like it had 12 MB.  Reads the last word of every
+// megabyte in the window (an unpopulated address ends in a bus error) and
+// writes two patterns to three words (first, middle, last), reading them
+// back after all three were written so an echo of the data latch or a
+// non-storing address fails too.  The words are put back.  Window off on
+// failure.  Runs before the IPL, on the free bus; ~20 bus cycles.
+static boolean probe_psram_window (uint32_t base, char *pWhy, unsigned nWhy)
+{
+    hw_psram_cfg (base >> 16, 0xC0, 1, 1, 0);
+    for (uint32_t top = base + 0x100000; top <= 0xC00000; top += 0x100000)
+    {
+        uint16_t v = 0;
+        hw_clear_fault ();
+        if (hw_bus_read (top - 2, 1, &v) & VST_FAULT)
+        {
+            hw_clear_fault ();
+            CString S; S.Format ("bus error at %06X", (unsigned) (top - 2));
+            strncpy (pWhy, (const char *) S, nWhy - 1); pWhy[nWhy - 1] = 0;
+            hw_psram_cfg (0, 0, 0, 0, 0);
+            return FALSE;
+        }
+    }
+    const uint32_t addr[3] = { base, (base + 0xC00000) / 2 & ~1u, 0xC00000 - 2 };
+    const uint16_t pat[2] = { 0x5A3C, 0xA5C3 };
+    uint16_t save[3];
+    boolean ok = TRUE;
+    for (int i = 0; i < 3; i++) hw_bus_read (addr[i], 1, &save[i]);
+    for (int p = 0; p < 2 && ok; p++)
+    {
+        for (int i = 0; i < 3; i++) hw_bus_write_sync (addr[i], 1, (uint16_t) (pat[p] + i));
+        for (int i = 0; i < 3 && ok; i++)
+        {
+            uint16_t v = 0;
+            hw_clear_fault ();
+            uint16_t st = hw_bus_read (addr[i], 1, &v);
+            if ((st & VST_FAULT) || v != (uint16_t) (pat[p] + i))
+            {
+                CString S; S.Format ("%06X wrote %04X read %04X%s", (unsigned) addr[i], (unsigned) (pat[p] + i), v, (st & VST_FAULT) ? " (bus error)" : "");
+                strncpy (pWhy, (const char *) S, nWhy - 1); pWhy[nWhy - 1] = 0;
+                hw_clear_fault ();
+                ok = FALSE;
+            }
+        }
+    }
+    for (int i = 0; i < 3; i++) hw_bus_write_sync (addr[i], 1, save[i]);
+    if (!ok) hw_psram_cfg (0, 0, 0, 0, 0);
+    return ok;
+}
+
 // Bus clock in MHz, from the FPGA's heartbeat: VDIAG_HB_CLK16 toggles every
 // 2^19 bus clocks (32.8 ms at 16 MHz, 52.4 ms at 10 MHz), so two toggles are
 // 2^20 clocks.  Takes 70-110 ms; 0 when the clock is not running.
@@ -3776,16 +3913,34 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
     m_Timer.MsDelay (bPowerOn ? 200 : 20);     // settle: supplies at power-on, peripherals after a button reset
     // main RAM size: vmpu68.cfg "ram=" or the bus probe; a change remaps the
     // shadow (the resync below then reads the whole of it)
-    uint32_t ram = cfg_ram_mb () ? cfg_ram_mb () << 20 : probe_main_ram ();
+    // core 2.1 PSRAM: probe the onboard RAM with the window off, then map the
+    // PSRAM above it up to 12 MB (the 68000's main RAM limit) and serve
+    // other masters there as a bus slave (DMA into the extension).
+    hw_psram_cfg (0, 0, 0, 0, 0);
+    uint32_t onboard = probe_main_ram ();
+    s_psram_on = FALSE;
+    char why[64] = "";
+    if (cfg_psram () && onboard && onboard < 0xC00000)
+    {
+        s_psram_on = probe_psram_window (onboard, why, sizeof why);   // scanned, never taken from the diagnostics bit alone
+        strncpy (s_psram_scan, s_psram_on ? "passed" : why, sizeof s_psram_scan - 1); s_psram_scan[sizeof s_psram_scan - 1] = 0;
+    }
+    else
+        strncpy (s_psram_scan, cfg_psram () ? "skipped (onboard RAM 12 MB or not readable)" : "off by cfg psram=0", sizeof s_psram_scan - 1);
+    uint32_t ram = cfg_ram_mb () ? cfg_ram_mb () << 20 : (s_psram_on ? 0xC00000 : onboard);
     boolean bRamChanged = FALSE;
     if (ram && ram != emu68k_ram_size ())
     {
         emu68k_set_ram_size (ram);
         bRamChanged = TRUE;
     }
-    CLogger::Get ()->Write (FromKernel, LogNotice, "main RAM %u MB (%s)%s", emu68k_ram_size () >> 20,
+    CLogger::Get ()->Write (FromKernel, LogNotice, "main RAM %u MB (%s)%s%s", emu68k_ram_size () >> 20,
                     cfg_ram_mb () ? "vmpu68.cfg" : ram ? "probed" : "probe found nothing, kept",
-                    bRamChanged ? " - shadow remapped" : "");
+                    s_psram_on ? " - onboard " : "", bRamChanged ? " - shadow remapped" : "");
+    if (s_psram_on)
+        CLogger::Get ()->Write (FromKernel, LogNotice, "PSRAM window: %u MB-%u MB (onboard RAM %u MB, scan passed)", onboard >> 20, 12u, onboard >> 20);
+    else if (cfg_psram () && onboard && onboard < 0xC00000)
+        CLogger::Get ()->Write (FromKernel, LogNotice, "PSRAM window: off (scan failed: %s; diagnostics bit %u)", why, hw_psram_present () ? 1u : 0u);
     // Bus clock: the XVI's 10/16 MHz switch (or an overclock).  The timing
     // class for the measured clock comes from SD:/vmpu68-bus.json (or the
     // built-in 10/16 MHz defaults): I/O spacing, the first-poll wait, ai
@@ -3845,14 +4000,20 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
                     slow_on ? "5" : "4", s_bus_slow_pref ? " (console)" : c->slow < 0 ? " (auto)" : " (json)",
                     od, od_set == -2 ? " (bitstream has no config register: its own rule applies)" : c->out_delay < 0 ? " (auto)" : " (json)");
     emu68k_snoop_apply ();
-    unsigned rambad = emu68k_wb_enabled () ? 0 : emu68k_shadow_check ();   // write-back: the real RAM lags the shadow by design
+    // write-back: the real RAM lags the shadow by design; power-on: the RAM holds garbage, nothing to compare
+    unsigned rambad = (emu68k_wb_enabled () || bPowerOn) ? 0 : emu68k_shadow_check ();
     uint32_t first = ~0u;
     unsigned rombad = 0;
     unsigned t0 = m_Timer.GetTicks ();
     int sync = 0;
-    if (rambad || bPowerOn || bRamChanged)
+    if (bPowerOn)
     {
         rombad = emu68k_rom_check (&first);    // diagnostics: how many pages were poisoned
+        emu68k_shadow_clear ();                // the RAM is garbage after a power-on: zeros, not a 12 MB bus read (4.4 s)
+    }
+    else if (rambad || bRamChanged)
+    {
+        rombad = emu68k_rom_check (&first);
         sync = emu68k_sync_shadow (0, emu68k_ram_size ());
     }
     emu68k_rom_invalidate ();
@@ -3862,6 +4023,21 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
                     rombad, first, (m_Timer.GetTicks () - t0) * 1000 / HZ);
     emu68k_reset ();
     vscsi_on_reset ();                         // ejected virtual IDs go back to the real bus
+    // SRAM $ED0008 = the main memory size the IPL and Human68k use (what
+    // SWITCH.X MEMORY sets).  The IPL trusts it instead of probing, so the
+    // PSRAM window (or a smaller cfg ram=) stays invisible until it is updated.
+    if (!hw_is_mock ())
+    {
+        u8 cur[4]; emu68k_sram_read (0xED0008u, cur, 4);
+        uint32_t have = ((uint32_t) cur[0] << 24) | ((uint32_t) cur[1] << 16) | ((uint32_t) cur[2] << 8) | cur[3];
+        uint32_t want = emu68k_ram_size ();
+        if (want && want <= 0xC00000 && have != want)
+        {
+            u8 nv[4] = { (u8) (want >> 24), (u8) (want >> 16), (u8) (want >> 8), (u8) want };
+            unsigned bad = emu68k_sram_write (0xED0008u, nv, 4);
+            CLogger::Get ()->Write (FromKernel, LogNotice, "SRAM memory size: %u MB -> %u MB (IPL/Human68k main memory)%s", have >> 20, want >> 20, bad ? " - SRAM WRITE FAILED" : "");
+        }
+    }
     if (cfg_sramboot ())                       // boot screen program: (re)install when missing or outdated
     {
         int st = vmpu68_sramboot_state ();

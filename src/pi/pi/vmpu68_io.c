@@ -1121,3 +1121,29 @@ void vmpu68_flash_xfer(const uint8_t *tx, uint8_t *rx, unsigned n, int cont)
     }
     if (!cont) GPSET0 = ss_bit;
 }
+
+/* ---------------- PSRAM window (core 2.1) ---------------- */
+void vmpu68_psram_cfg(unsigned base_blk, unsigned top_blk, int en, int slave, int passive)
+{
+    vmpu68_reg_write(VREG_CTRL, (uint16_t)(0x0100u | (base_blk & 0xFF)));            /* fc=0, rw=1: base */
+    vmpu68_reg_write(VREG_CTRL, (uint16_t)((passive ? 0x0800u : 0) | (slave ? 0x0400u : 0) |
+                                           (en ? 0x0200u : 0) | (top_blk & 0xFF)));  /* fc=0, rw=0: top + flags */
+    vmpu68_ctrl_invalidate();
+}
+int vmpu68_psram_present(void)
+{
+    return (vmpu68_reg_read(VREG_CTRL) & VDIAG_PSRAM) ? 1 : 0;
+}
+unsigned vmpu68_slave_dbg(unsigned base_blk, unsigned page, int clr)
+{
+    if (clr) page = 7;                                                           /* page 7: clears the counters */
+    vmpu68_reg_write(VREG_CTRL, (uint16_t)(0x0100u | ((page & 3) << 10) | ((page & 4) ? 0x8000u : 0) | (base_blk & 0xFF)));
+    vmpu68_ctrl_invalidate();
+    (void) vmpu68_reg_read(VREG_CTRL);
+    return vmpu68_reg_read(VREG_CTRL) & 0xFF;
+}
+void vmpu68_dtack_test(unsigned base_blk, int on)
+{
+    vmpu68_reg_write(VREG_CTRL, (uint16_t)(0x0100u | (on ? 0x0200u : 0) | (base_blk & 0xFF)));   /* fc=0, rw=1: base + DTACK driver test */
+    vmpu68_ctrl_invalidate();
+}

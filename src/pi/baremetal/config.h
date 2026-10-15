@@ -32,6 +32,8 @@ void cfg_set_name (const char *v);      // display name (31 bytes max; persisted
 void cfg_set_ram (unsigned mb);         // ram=<MB> fixed main RAM size, 0 = probe; takes effect at the next boot
 int  cfg_save (void);                   // rewrite SD:/vmpu68.cfg with the known keys; 0 = ok
 // vscsi<id>=<path>[,ro]: virtual SCSI image mounted at boot on ID 0-6 (SD root relative, e.g. /vscsi/a.hds)
+unsigned cfg_psram (void);              // psram=<0|1>: use the core 2.1 PSRAM as main RAM above the onboard RAM (default 1)
+void cfg_set_psram (unsigned on);        // psram=<0|1>; persisted by cfg_save(); applies at the next machine boot
 const char *cfg_vscsi (unsigned id, int *ro);   // "" when not configured
 void cfg_set_vscsi (unsigned id, const char *path, int ro);   // path "" = remove; persisted by cfg_save()
 

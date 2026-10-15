@@ -120,6 +120,7 @@ int  vmpu68_probe_board(void);    /* try the 2.x then the 1.x layout for the FPG
 #define VDIAG_SNOOP2    (1u << 3)   /* VREG_CTRL read: echo of VSTW_SNOOP2 (older: WR# level, reads 1) */
 #define VDIAG_PLL_LOCK  (1u << 7)   /* VREG_CTRL read: bus clock PLL locked (X68000 on) */
 #define VDIAG_HB_FAST   (1u << 6)   /* VREG_CTRL read: toggles every 2^21 PLL clocks while it runs */
+#define VDIAG_PSRAM     (1u << 4)   /* VREG_CTRL read: the core 2.1 PSRAM answered its self test (older bitstreams: 'armed', 1) */
 #define VDIAG_HB_CLK16  (1u << 5)   /* VREG_CTRL read: toggles every 2^19 bus clocks (33 ms @16 MHz) */
 
 int  vmpu68_open(void);                 /* mmap /dev/gpiomem, init pins  */
@@ -228,7 +229,16 @@ void     vmpu68_smi_flags(unsigned f);      /* bit0: cache SMIDA, bit1: no DONE 
 unsigned vmpu68_smi_get_flags(void);
 void     vmpu68_smi_rdelay(unsigned ns);   /* spin before the first DONE poll of a read */
 unsigned vmpu68_smi_get_rdelay(void);
-void     vmpu68_smi_bench(uint32_t out[5]);  /* ns per op: DCS read, DA write, reg write, reg read, GPLEV read */
+void     vmpu68_smi_bench(uint32_t out[5]);
+/* PSRAM window (core 2.1): bus addresses in 64 KB blocks [base, top) are
+ * served from the PSRAM - the Pi's own accesses internally, other masters'
+ * (DMAC, a real CPU) as a bus slave when slave=1.  passive=1 is the riser
+ * 2.0 mode: the FPGA never drives or grants the bus.  Two CTRL writes with
+ * FC = 0 (never a bus cycle); the CTRL image is invalidated. */
+void     vmpu68_psram_cfg(unsigned base_blk, unsigned top_blk, int en, int slave, int passive);
+int      vmpu68_psram_present(void);    /* VDIAG_PSRAM */
+unsigned vmpu68_slave_dbg(unsigned base_blk, unsigned page, int clr);
+void     vmpu68_dtack_test(unsigned base_blk, int on);   /* rw=1 config word bit 9: hold the DTACK driver on while idle; CTRL bit 4 then shows the DTACK input */  /* ns per op: DCS read, DA write, reg write, reg read, GPLEV read */
 #ifdef VMPU68_BAREMETAL
 void     vmpu68_set_smi_base(volatile uint32_t *smi_base, volatile uint32_t *cm_base);
 #endif

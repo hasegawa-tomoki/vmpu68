@@ -282,7 +282,7 @@ THTTPStatus CVmpuWebServer::GetContent (const char *pPath, const char *pParams,
         Content.Format ("{\"device\":\"vmpu68\",\"name\":\"%s\",\"mac\":\"%s\","
                         "\"status\":%u,\"busy\":%s,\"fault\":%s,\"snoop_avail\":%s,"
                         "\"ipl\":%u,\"vpa\":%s,\"mock\":%s,\"board\":%d,\"firmware\":\"baremetal\","
-                        "\"version\":\"" VMPU68_VERSION "\",\"pi_version\":\"" VMPU68_PI_VERSION "\",\"fpga_version\":\"%s\",\"build\":\"" VMPU68_BUILD "\",\"uptime\":%u,\"fpga_sum\":\"%s\",\"ram_mb\":%u,\"bus_mhz\":%u.%u,\"bus_class_min_mhz\":%u.%u,\"bus_class_source\":\"%s\",\"wr_ai\":%s,\"smi\":%s,\"wr_setup\":%u,\"wr_setup_auto\":%s,\"io_mhz\":%u,\"wait_ns\":%u,\"equiv_mhz\":%u.%u,\"mhz_limit\":%u,\"wb\":%s,\"jit\":%s,\"sramboot\":%s,\"hw\":\"%s\","
+                        "\"version\":\"" VMPU68_VERSION "\",\"pi_version\":\"" VMPU68_PI_VERSION "\",\"fpga_version\":\"%s\",\"build\":\"" VMPU68_BUILD "\",\"uptime\":%u,\"fpga_sum\":\"%s\",\"ram_mb\":%u,\"bus_mhz\":%u.%u,\"bus_class_min_mhz\":%u.%u,\"bus_class_source\":\"%s\",\"wr_ai\":%s,\"smi\":%s,\"psram\":%s,\"wr_setup\":%u,\"wr_setup_auto\":%s,\"io_mhz\":%u,\"wait_ns\":%u,\"equiv_mhz\":%u.%u,\"mhz_limit\":%u,\"wb\":%s,\"jit\":%s,\"sramboot\":%s,\"hw\":\"%s\","
                         "\"bus_slow\":%s,\"out_delay\":%d,\"probe_ok\":%d,\"probe_lost\":[%u,%u,%u,%u,%u,%u,%u,%u],\"ab\":\"%s\",\"temp_c\":%u,\"throttled\":\"%08X\","
                         "\"update\":{\"busy\":%s,\"phase\":\"%s\",\"done\":%u,\"total\":%u,\"msg\":\"%s\"},%s}",
                         (const char *) Name, (const char *) Mac, st,
@@ -293,7 +293,7 @@ THTTPStatus CVmpuWebServer::GetContent (const char *pPath, const char *pParams,
                         (st & VST_VPA) ? "true" : "false",
                         hw_is_mock () ? "true" : "false",
                         vmpu68_board_id (),
-fver, CTimer::Get ()->GetUptime (), fsum, ram_mb (), bus_mhz10 () / 10, bus_mhz10 () % 10, cls_min10 () / 10, cls_min10 () % 10, cls_source (), hw_wr_ai () ? "true" : "false", hw_smi () ? "true" : "false", hw_wr_setup (),
+fver, CTimer::Get ()->GetUptime (), fsum, ram_mb (), bus_mhz10 () / 10, bus_mhz10 () % 10, cls_min10 () / 10, cls_min10 () % 10, cls_source (), hw_wr_ai () ? "true" : "false", hw_smi () ? "true" : "false", vmpu68_psram_on () ? "true" : "false", hw_wr_setup (),
                         setup_auto () ? "true" : "false", io_mhz_now (), vmpu68_get_wait_ns (), vmpu68_equiv_mhz10 () / 10, vmpu68_equiv_mhz10 () % 10, vmpu68_mhz_limit (), emu68k_wb_enabled () ? "true" : "false", jit_enabled () ? "true" : "false", cfg_sramboot () ? "true" : "false", vmpu68_hw_rev (),
                         hw_bus_slow () ? "true" : "false", hw_out_delay (), probe_ok (), probe_lost ()[0], probe_lost ()[1], probe_lost ()[2], probe_lost ()[3], probe_lost ()[4], probe_lost ()[5], probe_lost ()[6], probe_lost ()[7], vmpu68_ab_state (), vmpu68_pi_temp (), vmpu68_pi_throttled (),
                         g_Update.busy ? "true" : "false", g_Update.phase,
@@ -555,6 +555,7 @@ fver, CTimer::Get ()->GetUptime (), fsum, ram_mb (), bus_mhz10 () / 10, bus_mhz1
         int wb  = (int) param_num (pParams, "wb", 0xFFFF);  if (wb == 0xFFFF) wb = -1; else wb = wb ? 1 : 0;
         int jit = (int) param_num (pParams, "jit", 0xFFFF); if (jit == 0xFFFF) jit = -1; else jit = jit ? 1 : 0;
         int sb  = (int) param_num (pParams, "sramboot", 0xFFFF); if (sb == 0xFFFF) sb = -1; else sb = sb ? 1 : 0;
+        int ps  = (int) param_num (pParams, "psram", 0xFFFF);    if (ps != 0xFFFF) { cfg_set_psram (ps ? 1 : 0); cfg_save (); }   // takes effect at the next machine boot
         if (mhz >= 0 || wb >= 0 || jit >= 0) vmpu68_apply_settings (mhz, wb, jit, TRUE);
         int sbrc = 0;
         if (sb >= 0) sbrc = vmpu68_sramboot_set (sb, TRUE);

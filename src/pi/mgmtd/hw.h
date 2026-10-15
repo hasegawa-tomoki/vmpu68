@@ -44,6 +44,11 @@ void     hw_set_snoop_hook(void (*fn)(void));
 void hw_set_led(unsigned rgb);
 void hw_set_drv(int reset, int halt);      /* -1 = leave unchanged */
 int  hw_drv_state(void);
+void hw_psram_cfg(unsigned base_blk, unsigned top_blk, int en, int slave, int passive);   /* core 2.1 PSRAM window; kept across FPGA re-init */
+void hw_psram_get(unsigned *base_blk, unsigned *top_blk, int *en, int *slave, int *passive);
+int  hw_psram_present(void);        /* the bitstream's PSRAM self test passed (0 in mock) */
+unsigned hw_slave_dbg(unsigned page, int clr);   /* slave-path debug byte (page 0 restores the normal CTRL low byte) */
+int  hw_dtack_test(int on);         /* core 2.1 DTACK driver self test: on=1 holds DTACK low while idle; returns the DTACK input (1 = low) */
 void hw_set_autostart(int on);             /* 1 = 2-write bus cycles (faster, DRAM-margin sensitive) */
 int  hw_set_busy_irq(int on);              /* completion on PI_IRQ (returns the effective mode) */
 int  hw_busy_irq(void);

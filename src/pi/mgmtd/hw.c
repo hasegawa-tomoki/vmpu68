@@ -251,6 +251,47 @@ int hw_set_smi(int on)
 }
 int hw_smi(void) { return mock ? 0 : vmpu68_smi_io(); }
 
+/* PSRAM window: shadowed so that hw_reinit() (FPGA reloaded) restores it */
+static unsigned ps_base, ps_top; static int ps_en, ps_slave, ps_passive;
+void hw_psram_cfg(unsigned base_blk, unsigned top_blk, int en, int slave, int passive)
+{
+    ps_base = base_blk & 0xFF; ps_top = top_blk & 0xFF; ps_en = en ? 1 : 0; ps_slave = slave ? 1 : 0; ps_passive = passive ? 1 : 0;
+    if (mock) return;
+    HWLOCK();
+    vmpu68_psram_cfg(ps_base, ps_top, ps_en, ps_slave, ps_passive);
+    HWUNLOCK();
+}
+void hw_psram_get(unsigned *base_blk, unsigned *top_blk, int *en, int *slave, int *passive)
+{
+    if (base_blk) *base_blk = ps_base; if (top_blk) *top_blk = ps_top;
+    if (en) *en = ps_en; if (slave) *slave = ps_slave; if (passive) *passive = ps_passive;
+}
+int hw_psram_present(void)
+{
+    if (mock) return 0;
+    int r;
+    HWLOCK(); r = vmpu68_psram_present(); HWUNLOCK();
+    return r;
+}
+unsigned hw_slave_dbg(unsigned page, int clr)
+{
+    if (mock) return 0;
+    unsigned r;
+    HWLOCK(); r = vmpu68_slave_dbg(ps_base, page, clr); HWUNLOCK();
+    return r;
+}
+int hw_dtack_test(int on)
+{
+    if (mock) return -1;
+    int r = 0;
+    HWLOCK();
+    vmpu68_dtack_test(ps_base, on);
+    if (on) { (void) vmpu68_reg_read(VREG_CTRL); r = vmpu68_psram_present(); }   /* one read as settling time, then bit 4 = DTACK input (low = 1) */
+    HWUNLOCK();
+    return r;
+}
+
+
 /* snoop stream v2 (REG3 bit13, echoed at VDIAG_SNOOP2).  Older bitstreams
  * have the idle WR# level, 1, in that bit: the probe writes the bit as 0
  * first and only trusts an echo that follows the write both ways. */
@@ -363,6 +404,7 @@ void hw_reinit(void)
     vmpu68_set_autostart_io((ctrl_shadow & VSTW_AUTOSTART) != 0);
     hw_set_busy_irq_u(vmpu68_busy_irq_io());
     if (vmpu68_wr_ai_io()) hw_set_wr_ai_u();
+    if (ps_en || ps_passive) vmpu68_psram_cfg(ps_base, ps_top, ps_en, ps_slave, ps_passive);   /* the window is in the reloaded FPGA's registers */
     hw_set_snoop2_u(1);
     vmpu68_reg_write(VREG_STATUS, (uint16_t)(ctrl_shadow | VSTW_SNOOP_RST | VSTW_FLAG_CLR));
     vmpu68_snoop_resync();
