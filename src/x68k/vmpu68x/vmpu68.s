@@ -284,7 +284,7 @@ bt_ok:          move.l  d7,$8.w
                 lea     msg_crlf(pc),a0
                 bsr     puts
 
-                ; ---- 3 行目: MPU: VMPU68 (HW Vx.x FW Vx.x.x)   RAM: xMB   Bus: xx.xMHz
+                ; ---- 3 行目: MPU: VMPU68 (HW Vx.x FW Vx.x.x)
                 lea     msg_mpu(pc),a0
                 bsr     puts
                 lea     $E0(a6),a0      ; 基板の版(HW)。1.2.0 以前のカーネルは空
@@ -300,24 +300,10 @@ bt_ok:          move.l  d7,$8.w
                 bsr     puts_port
                 lea     msg_close(pc),a0
                 bsr     puts
-                lea     msg_ram(pc),a0
-                bsr     puts
-                moveq   #0,d0
-                move.w  12(a6),d0
-                bsr     putdec
-                lea     msg_mb(pc),a0
-                bsr     puts
-                lea     msg_bus(pc),a0
-                bsr     puts
-                moveq   #0,d0
-                move.w  10(a6),d0
-                bsr     putdec1
-                lea     msg_mhz(pc),a0
-                bsr     puts
                 lea     msg_crlf(pc),a0
                 bsr     puts
 
-                ; ---- 4 行目: vCLOCK: xxx.xMHz equiv. (xx.xx of MC68000 10MHz)
+                ; ---- 4 行目: vCLOCK: xxxMHz (xx.xx MC68000 @ 10MHz)   BUS CLOCK: xx.xMHz
                 lea     msg_clock(pc),a0
                 bsr     puts
                 move.l  d5,d0
@@ -333,6 +319,51 @@ bt_ok:          move.l  d7,$8.w
                 and.l   #$FFFF,d0       ; (MHz x10) / 10 = 倍率 x10
                 bsr     putdec1
                 lea     msg_ratio(pc),a0
+                bsr     puts
+                lea     msg_bus(pc),a0
+                bsr     puts
+                moveq   #0,d0
+                move.w  10(a6),d0
+                bsr     putdec1
+                lea     msg_mhz(pc),a0
+                bsr     puts
+                lea     msg_crlf(pc),a0
+                bsr     puts
+
+                ; ---- 5 行目: RAM: 12MB (2MB + 10MB)   CACHE: copyback
+                lea     msg_ram(pc),a0
+                bsr     puts
+                moveq   #0,d0
+                move.w  12(a6),d0       ; 合計(MB)
+                bsr     putdec
+                lea     msg_mb(pc),a0
+                bsr     puts
+                moveq   #0,d0
+                move.w  INFO_ONBOARD(a6),d0   ; 内蔵 RAM(MB)。1.3.0 以前のカーネルは 0
+                beq     .noext
+                cmp.w   12(a6),d0
+                bcc     .noext          ; 内蔵 = 合計: 内訳なし
+                lea     msg_paren(pc),a0
+                bsr     puts
+                moveq   #0,d0
+                move.w  INFO_ONBOARD(a6),d0
+                bsr     putdec          ; 内蔵
+                lea     msg_mbplus(pc),a0
+                bsr     puts
+                moveq   #0,d0
+                move.w  12(a6),d0
+                sub.w   INFO_ONBOARD(a6),d0
+                bsr     putdec          ; PSRAM
+                lea     msg_mbclose(pc),a0
+                bsr     puts
+.noext:         lea     msg_ramset(pc),a0
+                bsr     puts
+                lea     msg_wt(pc),a0
+                tst.w   SET_WB(a6)
+                beq     .wtxt0
+                lea     msg_wb(pc),a0
+.wtxt0:         bsr     puts
+                lea     msg_crlf(pc),a0
                 bsr     puts
                 bra     fin
 
@@ -458,7 +489,7 @@ squash_sharp:
 sq_tab:         dc.b    0,1, 1,1, 2,2, 4,1, 5,2, 7,1, 8,2, 10,1, 11,2, 13,1, 14,2   ; 16 ラスタ → 11 ラスタ
                 even
 
-; build_settings: 設定行 "SMI: ...   SPEED: ...   CACHE: ...   JIT: ..." を a2 へ(NUL は書かない)。a6 = 情報ポート。
+; build_settings: 設定行 "SPEED: ...   SMI: ...   JIT: ..." を a2 へ(NUL は書かない)。a6 = 情報ポート。(CACHE は RAM の行に出す)
 ;                 設定は情報ポートの +$F0(速度)/+$F2(コピーバック)/+$F4(JIT)。
 SET_SPEED       equ     $F0
 SET_WB          equ     $F2
@@ -466,9 +497,21 @@ SET_JIT         equ     $F4
 SET_SB          equ     $F6             ; 起動画面 0/1
 SET_NAME        equ     $FA             ; 1 を書くと $C0 の文字列をホスト名として保存
 SET_SMI         equ     $FC             ; SMI 転送 0/1(読みで 2 = この基板では使えない = V1.0)
+INFO_ONBOARD    equ     $FE             ; 内蔵 RAM の容量(MB、読みのみ。2.0 から。合計は +12)
 NAMEBUF         equ     $C0             ; ホスト名(32 バイト、NUL 終端。基板が現在の名前を置き、-n はここへ書く)
 build_settings:
-                lea     msg_smi(pc),a0
+                lea     msg_speed(pc),a0
+                bsr     puts
+                move.w  SET_SPEED(a6),d0
+                tst.w   d0
+                beq     .unl
+                bsr     putdec
+                lea     msg_mhzeq(pc),a0
+                bsr     puts
+                bra     .smi
+.unl:           lea     msg_unlim(pc),a0
+                bsr     puts
+.smi:           lea     msg_smi(pc),a0
                 bsr     puts
                 move.w  SET_SMI(a6),d0  ; 0/1、2 = V1.0(SMI 無し)
                 lea     msg_off(pc),a0
@@ -478,24 +521,6 @@ build_settings:
                 beq     .stxt
                 lea     msg_na(pc),a0
 .stxt:          bsr     puts
-                lea     msg_speed(pc),a0
-                bsr     puts
-                move.w  SET_SPEED(a6),d0
-                tst.w   d0
-                beq     .unl
-                bsr     putdec
-                lea     msg_mhzeq(pc),a0
-                bsr     puts
-                bra     .ram
-.unl:           lea     msg_unlim(pc),a0
-                bsr     puts
-.ram:           lea     msg_ramset(pc),a0
-                bsr     puts
-                lea     msg_wt(pc),a0
-                tst.w   SET_WB(a6)
-                beq     .wtxt
-                lea     msg_wb(pc),a0
-.wtxt:          bsr     puts
                 lea     msg_jitset(pc),a0
                 bsr     puts
                 lea     msg_off(pc),a0
@@ -503,32 +528,9 @@ build_settings:
                 beq     .jtxt
                 lea     msg_on(pc),a0
 .jtxt:          bra     puts
-                ifd     XMODE
-; build_settings2: 2 行目 "HOST: ...   BOOT SCREEN: ..." を a2 へ。a6 = 情報ポート。(RAM SIZE は 2.0 で廃止: 容量は常に自動測定)
-build_settings2:
-                lea     msg_host(pc),a0
-                bsr     puts
-                lea     NAMEBUF(a6),a0
-                moveq   #31,d3
-.hc:            move.b  (a0)+,d0
-                beq     .hdone
-                move.b  d0,(a2)+
-                dbra    d3,.hc
-.hdone:         lea     msg_bootscr(pc),a0
-                bsr     puts
-                lea     msg_off(pc),a0
-                tst.w   SET_SB(a6)
-                beq     .btxt
-                lea     msg_on(pc),a0
-.btxt:          bsr     puts
-                rts
-msg_host:       dc.b    'HOST: ',0
-msg_bootscr:    dc.b    '   BOOT SCREEN: ',0
-                even
-                endc
-msg_smi:        dc.b    'SMI: ',0
+msg_smi:        dc.b    '   SMI: ',0
 msg_na:         dc.b    '-',0
-msg_speed:      dc.b    '   SPEED: ',0
+msg_speed:      dc.b    'SPEED: ',0
 msg_mhzeq:      dc.b    'MHz equivalent',0
 msg_unlim:      dc.b    'Max',0
 msg_ramset:     dc.b    '   CACHE: ',0
@@ -666,11 +668,14 @@ msg_close:      dc.b    ')',0
 msg_unknown:    dc.b    '?',0
 msg_clock:      dc.b    'vCLOCK: ',0
 msg_equiv:      dc.b    'MHz (',0
-msg_ratio:      dc.b    'x MC68000 @ 10MHz)',13,10,0
-msg_bus:        dc.b    '   Bus: ',0
+msg_ratio:      dc.b    'x MC68000 @ 10MHz)',0
+msg_bus:        dc.b    '   BUS CLOCK: ',0
 msg_mhz:        dc.b    'MHz',0
-msg_ram:        dc.b    '   RAM: ',0
+msg_ram:        dc.b    'RAM: ',0
 msg_mb:         dc.b    'MB',0
+msg_paren:      dc.b    ' (',0
+msg_mbplus:     dc.b    'MB + ',0
+msg_mbclose:    dc.b    'MB)',0
 msg_crlf:       dc.b    13,10,0
 msg_none:       dc.b    13,10,'  VMPU68: VMPU68 information port not found ($ECD000)',13,10,0
                 even
@@ -1291,7 +1296,6 @@ xstart:
                 bsr     build_settings
                 lea     msg_crlf(pc),a0
                 bsr     puts
-                bsr     build_settings2
                 lea     msg_usage(pc),a0
                 bsr     puts
                 clr.b   (a2)

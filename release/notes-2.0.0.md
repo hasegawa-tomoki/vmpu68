@@ -11,7 +11,7 @@ VMPU68 2.0.0 — PSRAM拡張メモリ対応 (Raspberry Pi 4 カーネル 2.0.0 /
 ## 変更
 
 - メインRAMの容量の設定を廃止しました(vmpu68.cfgの`ram=`、VMPU68.Xの`-m`とRAM SIZE表示)。容量は常に起動時に測定します。古いvmpu68.cfgの`ram=`は無視され、次の保存で消えます。
-- VMPU68.Xの表示からRAM SIZEを外しました。
+- VMPU68.Xと起動画面の表示を整理しました。MPU行、vCLOCK/BUS CLOCK行、RAM(内蔵+PSRAMの内訳)/CACHE行、SPEED/SMI/JIT行の4行にし、HOST/BOOT SCREEN/RAM SIZEの表示をやめました。
 
 ## 添付ファイル
 - `vmpu68-2.0.0.vpk` … 更新パッケージ。Web UIの「ファームウェア」から適用します(カーネル2.0.0 + FPGA 2.0.0)

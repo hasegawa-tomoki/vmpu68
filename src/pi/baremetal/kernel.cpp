@@ -463,6 +463,7 @@ static void PanicFlush (void)
 const cfg_bus_class *vmpu68_bus_class (void);   // defined below
 static unsigned s_equiv_mhz10;                 // 68000-equivalent MHz x10 over the last second
 static void put16 (u8 *p, unsigned v) { p[0] = (u8) (v >> 8); p[1] = (u8) v; }
+static unsigned s_onboard_mb;                      // probed onboard main RAM (MB)
 static void info_update (void)
 {
     static u64 last_cyc; static unsigned last_t;
@@ -500,6 +501,7 @@ static void info_update (void)
     put16 (rec + 0xF4, jit_enabled () ? 1 : 0);
     put16 (rec + 0xF6, cfg_sramboot () ? 1 : 0);
     put16 (rec + 0xFC, vmpu68_board_id () == 2 ? (hw_smi () ? 1 : 0) : 2);   // SMI transport: 0/1, 2 = not on this board (1.x)
+    put16 (rec + 0xFE, s_onboard_mb);         // onboard main RAM (MB; the rest up to +12 is the PSRAM): VMPU68.X "RAM: 12MB (2MB + 10MB)"
     emu68k_info_set (rec, sizeof rec);
 }
 unsigned vmpu68_equiv_mhz10 (void) { return s_equiv_mhz10; }
@@ -3988,6 +3990,7 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
     }
     else
         strncpy (s_psram_scan, cfg_psram () ? "skipped (onboard RAM 12 MB or not readable)" : "off by cfg psram=0", sizeof s_psram_scan - 1);
+    if (onboard) s_onboard_mb = onboard >> 20;
     uint32_t ram = s_psram_on ? 0xC00000 : onboard;
     boolean bRamChanged = FALSE;
     if (ram && ram != emu68k_ram_size ())
