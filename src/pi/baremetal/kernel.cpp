@@ -236,6 +236,20 @@ void vmpu68_emu_ensure (void)
 }
 #define emu_ensure vmpu68_emu_ensure
 
+// Reset the X68000 like its front button (console xrst, Web UI "restart"):
+// RESET+HALT for 200 ms, then the supervisor runs BootX68 - the emulator and
+// the PSRAM window come up again from vmpu68.cfg.  The Pi itself stays up.
+static void x68_reset (void)
+{
+    emu_ensure ();
+    emu_quiesce ();
+    hw_set_drv (1, 1);
+    unsigned t0 = CTimer::GetClockTicks ();
+    while (CTimer::GetClockTicks () - t0 < 200000) ;
+    hw_set_drv (0, 0);
+    s_sup.bBtnReset = TRUE;                                // the supervisor runs BootX68 ("X68000 reset")
+}
+
 // Pause the emulator (core 1) around a Web request that reads the bus or
 // pokes the keyboard buffer: the word-by-word alternative shares the bus
 // lock with the running emulator, which breaks the prefetch stream (3 us
@@ -2420,13 +2434,7 @@ static int exec_cmd (const char *line, put_fn out, void *ctx,
     }
     else if (!memcmp (p, "xrst", 4))                       // xrst: reset the X68000 itself - drive RESET+HALT for 200 ms
     {                                                      // (like the front button), then bootstrap as after the button
-        emu_ensure ();
-        emu_quiesce ();
-        hw_set_drv (1, 1);
-        unsigned t0 = CTimer::GetClockTicks ();
-        while (CTimer::GetClockTicks () - t0 < 200000) ;
-        hw_set_drv (0, 0);
-        s_sup.bBtnReset = TRUE;                            // the supervisor runs BootX68 ("X68000 reset")
+        x68_reset ();
         R = "xrst: RESET+HALT driven 200 ms, bootstrapping\r\n";
     }
     else if (!memcmp (p, "hltt", 4))                       // hltt: HALT_N loopback - drive our HALT for 50 ms, does HALT_IN read it back?
@@ -4288,6 +4296,8 @@ TShutdownMode CKernel::Run (void)
                 for (;;) ;                     // watchdog test
             else if (act == 5)
                 RunUpdate (m_pSerial, UPDATE_FILE);
+            else if (act == 10)
+                x68_reset ();                  // Web UI "restart": like the front button, the Pi stays up
             else
                 pi_reboot (FALSE);
         }

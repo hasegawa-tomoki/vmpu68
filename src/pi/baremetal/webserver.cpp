@@ -759,6 +759,11 @@ fver, CTimer::Get ()->GetUptime (), fsum, ram_mb (), bus_mhz10 () / 10, bus_mhz1
         g_WebAction = 1;
         Content = "{\"ok\":true,\"action\":\"reboot\"}";
     }
+    else if (strcmp (pPath, "/api/reset") == 0)   // like the X68000's reset button: the Pi stays up, the machine is bootstrapped again (settings such as the memory size apply)
+    {
+        g_WebAction = 10;
+        Content = "{\"ok\":true,\"action\":\"reset\"}";
+    }
     else if (strcmp (pPath, "/api/tbr") == 0)
     {
         g_WebAction = 2;

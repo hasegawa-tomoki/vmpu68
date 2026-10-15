@@ -65,7 +65,7 @@ a.btn{display:inline-block;background:#31405a;color:#e8e8e8;border-radius:5px;pa
 <div class="segrow" style="align-items:flex-start"><span class="lbl" style="padding-top:6px">起動画面</span><span><span class="seg" id="segsb"><button data-v="1" onclick="cfgSet('sramboot',1)">ON</button><button data-v="0" onclick="cfgSet('sramboot',0)">OFF</button></span><div class="meta" style="margin:0 0 4px">ONにすると起動時にマシン情報を表示します</div></span></div>
 <button onclick="nameDlg()" title="Web UI や近くの機器一覧に表示される名前を設定します" style="display:block;width:100%;margin:10px 0 2px;white-space:nowrap">ホスト名を設定</button>
 <button onclick="locDlg()" title="VMPU68 CORE の LED を白く点滅させて、どの基板かを示します" style="display:block;width:100%;margin:6px 0 2px;white-space:nowrap">この機器を探す</button>
-<button onclick="doReboot()" title="VMPU68 と X68000 を再起動します" style="display:block;width:100%;margin:6px 0 2px;white-space:nowrap">VMPU68 と X68000 を再起動</button>
+<button onclick="doReboot()" title="本体のリセットスイッチと同じ動作です(設定の変更も反映されます)" style="display:block;width:100%;margin:6px 0 2px;white-space:nowrap">VMPU68 と X68000 を再起動</button>
 </div>
 </div>
 <div class="card"><h2 style="display:flex;justify-content:space-between;align-items:center">画面 <span style="display:inline-flex;gap:6px"><button id="scrbtn" class="ico" title="画面を読み取って更新 (R キー)" aria-label="更新"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><polyline points="20 3 20 9 14 9"/></svg></button><button id="scrdl" class="ico" title="画像 (PNG) をダウンロード (D キー)" aria-label="画像を保存" disabled><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11"/><polyline points="7 10 12 15 17 10"/><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2"/></svg></button></span></h2>
@@ -101,7 +101,7 @@ a.btn{display:inline-block;background:#31405a;color:#e8e8e8;border-radius:5px;pa
 <div id="peers"><span class="meta">...</span></div></div>
 </main>
 <div id="msg"></div>
-<div id="rbbg"><div class="sp"></div><div id="rbtext">VMPU68 を再起動しています…</div><div class="sub" id="rbsub">X68000 はリセット状態で待機し、VMPU68 が戻ると起動します(20〜30 秒)</div></div>
+<div id="rbbg"><div class="sp"></div><div id="rbtext">X68000 を再起動しています…</div><div class="sub" id="rbsub">本体のリセットスイッチと同じ動作です</div></div>
 <div id="dlgbg"><div id="dlg" role="dialog" aria-modal="true"><div class="t" id="dlgtext"></div><div class="b"><button class="cancel" id="dlgcancel">キャンセル</button><button class="ok" id="dlgok">OK</button></div></div></div>
 <div id="ctxmenu" style="display:none"></div>
 <div id="vsmodal" style="position:fixed;inset:0;background:#000a;display:none;align-items:center;justify-content:center;z-index:25"></div>
@@ -140,7 +140,7 @@ function nameDlg(){$("#namein").value=curName;$("#namemodal").style.display="fle
 function nameHide(){$("#namemodal").style.display="none"}
 async function nameSave(){const v=$("#namein").value.trim();if(new TextEncoder().encode(v).length>31){msg("ホスト名が長すぎます(31 バイトまで)");return}
  try{const j=await(await fetch(`/api/config?name=${encodeURIComponent(v)}`,{cache:"no-store"})).json();if(j.ok){nameHide();msg(`ホスト名を「${j.name||"vmpu68"}」にしました`);st().then(info).catch(()=>{})}else msg("設定に失敗しました")}catch(e){msg("設定に失敗しました: "+e)}}
-async function doReboot(){if(!await ask("VMPU68とX68000を再起動します。よろしいですか？","再起動"))return;$("#rbbg").classList.add("show");try{await fetch("/api/reboot",{cache:"no-store"})}catch(e){}const t0=Date.now();let gone=false;while(Date.now()-t0<180000){await new Promise(r=>setTimeout(r,2000));try{const j=await(await fetch("/api/status",{cache:"no-store"})).json();if(gone||j.uptime<60){$("#rbtext").textContent="VMPU68 が起動しました。読み込み直します…";await new Promise(r=>setTimeout(r,800));location.reload();return}}catch(e){gone=true;$("#rbsub").textContent="VMPU68 の応答を待っています… "+Math.round((Date.now()-t0)/1000)+" 秒"}}$("#rbtext").textContent="VMPU68 から応答がありません";$("#rbsub").textContent="電源や Wi-Fi を確認してください(このページを再読み込みすると状態を確認できます)"}
+async function doReboot(){if(!await ask("X68000 を再起動します(本体のリセットスイッチと同じ動作です)。よろしいですか？","再起動"))return;$("#rbbg").classList.add("show");try{await fetch("/api/reset",{cache:"no-store"})}catch(e){}await new Promise(r=>setTimeout(r,3000));try{info(await(await fetch("/api/status",{cache:"no-store"})).json())}catch(e){}$("#rbbg").classList.remove("show");msg("X68000 を再起動しました")}
 // ---- firmware ----
 let file=null,hdr=null,busy=false;
 async function fwPick(){file=$("#fwfile").files[0];hdr=null;$("#fwapply").disabled=true;if(!file)return;

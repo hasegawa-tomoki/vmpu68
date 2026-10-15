@@ -9,6 +9,7 @@
 //   GET  /api/update[?mode=try][&force=1] validate SD:/update.vpk, then install
 //                                   it from the main loop and reboot
 //   GET  /api/reboot                reboot (deferred to main loop)
+//   GET  /api/reset                 reset the X68000 like its front button (RESET+HALT, bootstrap again; the Pi stays up)
 //   GET  /api/tbr                   tryboot reboot (deferred to main loop)
 //   GET  /api/emu/reset|regs        emulator control  (WITH_EMU builds)
 //   GET  /api/emu/run?cycles=N      run emulator      (WITH_EMU builds)
