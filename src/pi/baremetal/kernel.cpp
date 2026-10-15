@@ -2561,17 +2561,36 @@ static int exec_cmd (const char *line, put_fn out, void *ctx,
         int r = was ? hw_set_smi (1) : 0;
         R.Format ("smi flags %u: %s\r\n", vmpu68_smi_get_flags (), r == 0 ? (was ? "on, FPGA answers" : "set (SMI off)") : "the FPGA did not answer - back to GPIO");
     }
+    else if (p[0] == 't' && p[1] == 'm' && p[2] == ' ')     // tm <addr> <words>: time the Pi's own bus path to <addr>: sequential / random reads and writes, block read (ns per word; the range is overwritten)
+    {
+        p += 3;
+        unsigned a = parse_num (p) & 0xFFFFFE, n = parse_num (p);
+        if (n < 16) n = 16;
+        unsigned m = 1; while (m * 2 <= n) m *= 2;         // random indices over the largest power of two
+        uint16_t v = 0, *blk = (uint16_t *) malloc (2 * n);
+        unsigned t[5] = { 0, 0, 0, 0, 0 }, t0;
+        t0 = CTimer::GetClockTicks (); for (unsigned i = 0; i < n; i++) hw_bus_read (a + 2 * i, 1, &v); t[0] = CTimer::GetClockTicks () - t0;
+        t0 = CTimer::GetClockTicks (); for (unsigned i = 0; i < n; i++) hw_bus_write (a + 2 * i, 1, (uint16_t) i); t[1] = CTimer::GetClockTicks () - t0;
+        t0 = CTimer::GetClockTicks (); for (unsigned i = 0; i < n; i++) hw_bus_read (a + 2 * (((i * 2654435761u) >> 7) & (m - 1)), 1, &v); t[2] = CTimer::GetClockTicks () - t0;
+        t0 = CTimer::GetClockTicks (); for (unsigned i = 0; i < n; i++) hw_bus_write (a + 2 * (((i * 2654435761u) >> 7) & (m - 1)), 1, (uint16_t) i); t[3] = CTimer::GetClockTicks () - t0;
+        if (blk) { t0 = CTimer::GetClockTicks (); hw_bus_read_block (a, n, blk); t[4] = CTimer::GetClockTicks () - t0; free (blk); }
+        R.Format ("tm %06X x%u: sequential read %u ns/word, write %u | random read %u, write %u | block read %u ns/word\r\n",
+                  a, n, t[0] * 1000 / n, t[1] * 1000 / n, t[2] * 1000 / n, t[3] * 1000 / n, blk ? t[4] * 1000 / n : 0);
+    }
     else if (p[0] == 'd' && p[1] == 'm' && p[2] == 'a' && p[3] == 't')   // dmat <src> <dst> <words> [c]: time a DMAC ch2 memory-to-memory transfer (c = cycle steal, else burst)
     {
         p += 4;
         unsigned src = parse_num (p), dst = parse_num (p), words = parse_num (p);
         while (*p == ' ') p++;
         int cs = (*p == 'c');
+        if (*p == 'c') p++;
+        while (*p == ' ') p++;
+        int fix = (*p == 'f') ? 1 : (*p == 'F') ? 2 : 0;   // f: source address fixed (every read misses the read-ahead), F: destination fixed
         const unsigned CH = 0xE84080u;                     // HD63450 channel 2 (the user channel, IOCS _DMAMOVE)
         hw_bus_write (CH + 0x00, 0, 0xFF);                 // CSR: clear
         hw_bus_write (CH + 0x04, 0, cs ? 0x88 : 0x08);     // DCR: cycle steal / burst, 68000 dual-address, 16-bit port
         hw_bus_write (CH + 0x05, 0, cs ? 0x10 : 0x11);     // OCR: memory -> device, word, auto-request (limited / max rate)
-        hw_bus_write (CH + 0x06, 0, 0x05);                 // SCR: MAR++, DAR++
+        hw_bus_write (CH + 0x06, 0, fix == 1 ? 0x01 : fix == 2 ? 0x04 : 0x05);   // SCR: MAR++ / DAR++ (or one of them fixed)
         hw_bus_write (CH + 0x0A, 1, (uint16_t) words);
         hw_bus_write (CH + 0x0C, 1, (uint16_t) (src >> 16)); hw_bus_write (CH + 0x0E, 1, (uint16_t) src);
         hw_bus_write (CH + 0x14, 1, (uint16_t) (dst >> 16)); hw_bus_write (CH + 0x16, 1, (uint16_t) dst);
@@ -2582,8 +2601,8 @@ static int exec_cmd (const char *line, put_fn out, void *ctx,
         do { CTimer::SimpleusDelay (200); hw_bus_read (CH + 0x00, 0, &csr); polls++; } while (!(csr & 0x80) && polls < 50000);
         unsigned us = CTimer::GetClockTicks () - t0;
         uint16_t cer = 0; hw_bus_read (CH + 0x01, 0, &cer);
-        R.Format ("dmat %06X -> %06X x%u (%s): %u us = %u ns/word, CSR %02X CER %02X (%u polls)\r\n",
-                  src, dst, words, cs ? "cycle steal" : "burst", us, words ? us * 1000 / words : 0, csr & 0xFF, cer & 0xFF, polls);
+        R.Format ("dmat %06X%s -> %06X%s x%u (%s): %u us = %u ns/word, CSR %02X CER %02X (%u polls)\r\n",
+                  src, fix == 1 ? " (fixed)" : "", dst, fix == 2 ? " (fixed)" : "", words, cs ? "cycle steal" : "burst", us, words ? us * 1000 / words : 0, csr & 0xFF, cer & 0xFF, polls);
     }
     else if (p[0] == 's' && p[1] == 'l' && p[2] == 'd')    // sld [c]: PSRAM slave-path debug counters (c = clear first)
     {
@@ -2959,6 +2978,7 @@ static void fpga_version_fixup (void)
             { 0xCFA4A6A1, 0x010001 },   // 1.0.1 rc17 (output delay fixed to slow=0 -> 1, no config register)
             { 0x3B251A61, 0x010001 },   // 1.0.1 rc16 (no output stage: cold-start write loss at 16 MHz, docs 56.13)
             { 0xECA6D487, 0x010200 },   // 1.2.0 (1.2.0: bus outputs from IO registers clocked by the bus clock, docs 57: no output delay, no per-bitstream tuning; configuration register 1 = rd5, register 0 ignored)
+            { 0x8AA9851B, 0x020000 },   // 2.0.0 (core 2.1 PSRAM window as a bus slave, cycle end = AS+UDS+LDS negated, DTACK pin gated by the raw AS)
         };
         for (unsigned i = 0; i < sizeof known / sizeof known[0]; i++) if (known[i].sum == sum && len == 135100) { flags = known[i].ver; from = "release table"; }
     }
