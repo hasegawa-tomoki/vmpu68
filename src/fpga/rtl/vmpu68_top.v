@@ -164,6 +164,9 @@ module vmpu68_top #(parameter SNOOP_AW = 10) (
     // PSRAM (core 2.1); on earlier boards the pins float and the self test fails
     // ------------------------------------------------------------------
     wire        ps_req, ps_we, ps_two, ps_ack, ps_busy, ps_ready;
+    wire [4:0]  ps_len;
+    wire        ps_wnext, ps_wmore, ps_wtaken, ps_rvalid;
+    wire [15:0] ps_rword;
     wire [2:0]  ps_fst;
     wire [23:0] ps_addr;
     wire [15:0] ps_wdata, ps_rdata, ps_rdata2;
@@ -171,7 +174,8 @@ module vmpu68_top #(parameter SNOOP_AW = 10) (
     wire [3:0]  sio_o, sio_i;
     wire        sio_oe;
     psram_qpi u_ps (
-        .clk(clk), .req(ps_req), .we(ps_we), .two(ps_two), .addr(ps_addr), .wdata(ps_wdata), .be(ps_be),
+        .clk(clk), .req(ps_req), .we(ps_we), .two(ps_two), .len(ps_len), .addr(ps_addr), .wdata(ps_wdata), .be(ps_be),
+        .wnext(ps_wnext), .wmore(ps_wmore), .wtaken(ps_wtaken), .rvalid(ps_rvalid), .rword(ps_rword),
         .rdata(ps_rdata), .rdata2(ps_rdata2), .fst_o(ps_fst), .ack(ps_ack), .busy(ps_busy), .ready(ps_ready), .present(ps_present),
         .ce_n(psram_ce_n), .sclk(psram_sclk), .sio_o(sio_o), .sio_oe(sio_oe), .sio_i(sio_i)
     );
@@ -228,7 +232,7 @@ module vmpu68_top #(parameter SNOOP_AW = 10) (
 
         .ps_en(ps_en), .ps_base(ps_base), .ps_top(ps_top), .ps_slave(ps_slave), .passive(passive),
         .dtack_test(dtack_test), .dtack_drv(dtack_drv), .dbg_sel(dbg_sel), .dbg_clr(dbg_clr), .dbg_byte(dbg_byte),
-        .ps_req(ps_req), .ps_we(ps_we), .ps_two(ps_two), .ps_addr(ps_addr), .ps_wdata(ps_wdata), .ps_be(ps_be),
+        .ps_req(ps_req), .ps_we(ps_we), .ps_two(ps_two), .ps_len(ps_len), .ps_wnext(ps_wnext), .ps_wmore(ps_wmore), .ps_wtaken(ps_wtaken), .ps_rvalid(ps_rvalid), .ps_rword(ps_rword), .ps_addr(ps_addr), .ps_wdata(ps_wdata), .ps_be(ps_be),
         .ps_rdata(ps_rdata), .ps_rdata2(ps_rdata2), .ps_fst(ps_fst), .ps_ack(ps_ack), .ps_busy(ps_busy)
     );
 

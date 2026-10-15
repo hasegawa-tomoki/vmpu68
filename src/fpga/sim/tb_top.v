@@ -87,6 +87,19 @@ module tb_top;
     defparam dut.u_ps.INIT_WAIT = 400;     // the real wait is ~225 us; keep the sim short
     psram_model #(.AW(16), .NAME("ps0")) ps0 (.ce_n(ps_ce_n[0]), .sclk(ps_sclk), .sio(ps_sio));
     psram_model #(.AW(16), .NAME("ps1")) ps1 (.ce_n(ps_ce_n[1]), .sclk(ps_sclk), .sio(ps_sio));
+    integer ps_frames = 0, ps_appended = 0, ps_words = 0;   // PSRAM frames opened / words appended to a write frame / words streamed out
+    always @(negedge ps_ce_n[0]) ps_frames = ps_frames + 1;
+    reg mon7h = 0;
+    always @(posedge dut.clk) if (mon7h) begin
+        if (dut.u_ps.req) $display("      ps req @%0t we %0d len %0d addr %06x (st %0d p_pf %0d p_spec %0d pf_cnt %0d)", $time, dut.u_ps.we, dut.u_ps.len, dut.u_ps.addr, dut.u_bus.st, dut.u_bus.p_pf, dut.u_bus.p_spec, dut.u_bus.pf_cnt);
+        if (dut.u_ps.ack)  $display("      ps ack @%0t (st %0d pf_run %0d pf_run_n %0d la_o %06x pf_cnt %0d)", $time, dut.u_bus.st, dut.u_bus.pf_run, dut.u_bus.pf_run_n, {dut.u_bus.la_o, 1'b0}, dut.u_bus.pf_cnt);
+        if (dut.u_ps.wnext) $display("      ps wnext @%0t data %04x (wb_addr %06x head %06x c_rw %0d c_word %0d st %0d wb_st %0d wmore %0d)", $time, dut.u_ps.wdata, {dut.u_bus.wb_addr, 1'b0}, {dut.u_bus.c_addr, 1'b0}, dut.u_bus.c_rw, dut.u_bus.c_word, dut.u_bus.st, dut.u_bus.wb_st, dut.u_ps.wmore);
+        if (dut.u_ps.wtaken) $display("      ps wtaken @%0t n_left %0d wcount %0d", $time, dut.u_ps.n_left, dut.u_ps.wcount);
+    end
+    always @(posedge dut.clk) begin
+        if (dut.u_ps.wtaken) ps_appended = ps_appended + 1;
+        if (dut.u_ps.rvalid) ps_words = ps_words + 1;
+    end
 
     // ---------------- 8T245 transceivers ----------------
     // A = FPGA side, B = bus side. dir=1: A->B.
@@ -1003,6 +1016,35 @@ module tb_top;
         #300;
         check("7g driver off", {15'd0, dtack_drv}, 16'h0000);
         pi_read(2'd2, st); check("7g bit4 = present again", st & 16'h0010, 16'h0010);
+        // 7h: Pi-path bursts.  24 words are posted while a DMA burst holds the
+        // bus (they queue in the command FIFO), then drain into write frames
+        // that continue inside each 32-byte block (0x608-0x61E, 0x620-0x636);
+        // a prefetch stream reads them back 8 words per frame.
+        $display("7h: Pi-path bursts into the window");
+        ps_config(8'h20, 8'h30, 1, 1, 0);           // window on again (7g left it off)
+        mon7h = 1;
+        begin : t7h
+            integer f0, a0, w0, k;
+            f0 = ps_frames; a0 = ps_appended;
+            fork
+                mobo.dma_burst(24'h200900, 16'h5B00, 100);   // ~50 us: long enough for all 24 posts to queue up
+                begin #3000; for (k = 0; k < 24; k = k + 1) begin post_write(24'h200608 + 2 * k, 16'h7100 + k); if (k == 0 || k == 23) $display("   posted %0d @%0t", k, $time); end end
+            join
+            $display("7h: DMA done and writes posted @%0t (frames %0d, appended %0d, engine st %0d sl %0d fst %0d)", $time, ps_frames - f0, ps_appended - a0, dut.u_bus.st, dut.u_bus.sl, dut.u_ps.fst);
+            #20000;                                    // the queue drains
+            $display("7h: after drain @%0t (frames %0d, appended %0d, engine st %0d fst %0d cmd_rdy %0d)", $time, ps_frames - f0, ps_appended - a0, dut.u_bus.st, dut.u_ps.fst, dut.u_bus.cmd_rdy);
+            for (k = 0; k < 24; k = k + 1) begin bus_cycle(1, 1, 24'h200608 + 2 * k, 16'h0000, da); check("7h written", da, 16'h7100 + k); end
+            bus_cycle(1, 1, 24'h200606, 16'h0000, da); check("7h below untouched", da, ps0.mem[16'h0606] * 256 + ps0.mem[16'h0607]);
+            bus_cycle(1, 1, 24'h200638, 16'h0000, da); check("7h above untouched", da, ps0.mem[16'h0638] * 256 + ps0.mem[16'h0639]);
+            $display("7h: %0d words appended to open write frames (24 posted)", ps_appended - a0);
+            if (ps_appended - a0 < 20) begin $display("FAIL 7h: writes were not coalesced"); errors = errors + 1; end
+            f0 = ps_frames; w0 = ps_words; mon7h = 1;
+            pf_read(24'h200608, da); check("7h pf0", da, 16'h7100);
+            for (k = 1; k < 24; k = k + 1) begin pf_next(da); check("7h pf", da, 16'h7100 + k); end
+            $display("7h: stream of 24 words took %0d frames, %0d words fetched", ps_frames - f0, ps_words - w0);
+            mon7h = 0;
+            if (ps_frames - f0 > 6) begin $display("FAIL 7h: the stream was not bursted"); errors = errors + 1; end
+        end
         if (errors == 0) $display("ALL TESTS PASSED");
         else $display("%0d TEST(S) FAILED", errors);
         $finish;
@@ -1010,7 +1052,7 @@ module tb_top;
 
     initial begin
         #8_000_000;
-        $display("GLOBAL TIMEOUT");
+        $display("GLOBAL TIMEOUT: ps fst %0d n_left %0d n_in %0d wpend %0d f_wopen %0d busy %0d | engine st %0d sl %0d ps_free %0d ps_req_s %0d ps_busy %0d own %0d | dma d_as %0d dtack_drv %0d", dut.u_ps.fst, dut.u_ps.n_left, dut.u_ps.n_in, dut.u_ps.wpend, dut.u_ps.f_wopen, dut.u_ps.busy, dut.u_bus.st, dut.u_bus.sl, dut.u_bus.ps_free, dut.u_bus.ps_req_s, dut.u_bus.ps_busy, dut.u_bus.own, mobo.d_as, dtack_drv); $display("   slave: ps_slave %0d ps_en %0d passive %0d sl_as %0d sl_ds %0d la_i %06x rw_s %b hit %0d base %02x top %02x uds_s %b lds_s %b as_s %b", dut.u_bus.ps_slave, dut.u_bus.ps_en, dut.u_bus.passive, dut.u_bus.sl_as, dut.u_bus.sl_ds, {dut.u_bus.la_i, 1'b0}, dut.u_bus.rw_s, dut.u_bus.hit(dut.u_bus.la_i[23:16]), dut.u_bus.ps_base, dut.u_bus.ps_top, dut.u_bus.uds_s, dut.u_bus.lds_s, dut.u_bus.as_s);
         $finish;
     end
 
@@ -1202,6 +1244,7 @@ module x68k_model (
         begin
             drq = 1;
             wait (bg_n === 1'b0);
+            $display("   dma_burst: granted @%0t", $time);
             @(posedge clk);
             dack = 1; drq = 0;
             #200;                       // buffers turn around
@@ -1209,6 +1252,7 @@ module x68k_model (
             for (k = 0; k < count; k = k + 1) begin
                 d_la = base[23:1] + k[22:0];
                 d_rw = 0;
+                if (k == 0 || k == count - 1) $display("   dma_burst: word %0d @%0t", k, $time);
                 @(posedge clk); d_as = 0;
                 @(posedge clk); d_uds = 0; d_lds = 0; d_ld = d0 + k[15:0];
                 wait (dtack_n === 1'b0);

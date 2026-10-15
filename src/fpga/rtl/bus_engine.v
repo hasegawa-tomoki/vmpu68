@@ -127,6 +127,12 @@ module bus_engine #(parameter SNOOP_AW = 9) (
     output wire        ps_req,
     output wire        ps_we,
     output wire        ps_two,      // read 2 words (slave read-ahead)
+    output wire [4:0]  ps_len,      // read burst length (words) for the Pi path
+    output wire        ps_wnext,    // append ps_wdata to the open write frame
+    input  wire        ps_wmore,    // the open write frame takes another word
+    input  wire        ps_wtaken,   // the appended word was taken
+    input  wire        ps_rvalid,   // a word of a read burst: ps_rword
+    input  wire [15:0] ps_rword,
     output wire [23:0] ps_addr,
     output wire [15:0] ps_wdata,
     output wire [1:0]  ps_be,
@@ -318,6 +324,21 @@ module bus_engine #(parameter SNOOP_AW = 9) (
     // PSRAM request: from the main engine while it owns the bus, from the
     // slave path otherwise (two register sets, one driver per block)
     reg        ps_req_m = 1'b0, ps_we_m = 1'b0, ps_req_s = 1'b0, ps_we_s = 1'b0, ps_two_s = 1'b0;
+    reg [4:0]  ps_len_m = 5'd1;
+    reg        ps_wnext_m = 1'b0;
+    // Pi-path bursts (2.0): a streamed read fetches up to 8 words (the FIFO's
+    // room) inside one 32-byte block in one frame; a word write keeps its
+    // frame open and takes the next commands while they continue the block.
+    reg [23:1] wb_addr = 23'd0;      // last word written in the open frame
+    reg [23:1] wb_next = 23'd0;      // = wb_addr + 1 (registered: no adder in the compare)
+    reg [2:0]  wb_st = 3'd0;         // 0: may offer, 1/3: offered (ps_wtaken comes two clocks later), 2/4/5: popped (the head and cont_ok settle)
+    reg        cont_ok = 1'b0;       // registered: the FIFO head continues the open write frame (next word, same 32-byte block)
+    reg [3:0]  ps_nw = 4'd0;         // words received in the current read frame
+    wire [4:0] spec_rem  = blk_rem8(pf_a[4:1]);                     // speculative burst: to the block end, into the FIFO's room
+    wire [4:0] spec_room = 5'd8 - {1'b0, pf_cnt};
+    wire [4:0] spec_len  = (spec_rem < spec_room) ? spec_rem : spec_room;
+    wire [4:0] pf_len_c  = blk_rem8(c_addr[4:1]);                   // the head's streamed read: to the block end
+    reg        wb_init = 1'b0;       // first clock of a write frame: derive wb_next
     reg [23:0] ps_addr_m = 24'd0, ps_addr_s = 24'd0;
     reg [15:0] ps_wdata_m = 16'd0, ps_wdata_s = 16'd0;
     reg [1:0]  ps_be_m = 2'b00, ps_be_s = 2'b00;
@@ -325,12 +346,27 @@ module bus_engine #(parameter SNOOP_AW = 9) (
     // never pulse together: the engine only asks while the slave path is idle)
     assign ps_req   = ps_req_m | ps_req_s;
     assign ps_two   = !ps_req_m && ps_two_s;
+    assign ps_len   = ps_req_m ? ps_len_m : 5'd0;          // (slave requests use `two`)
+    assign ps_wnext = ps_wnext_m;
     assign ps_we    = ps_req_m ? ps_we_m    : ps_we_s;
     assign ps_addr  = ps_req_m ? ps_addr_m  : ps_addr_s;
-    assign ps_wdata = ps_req_m ? ps_wdata_m : ps_wdata_s;
+    assign ps_wdata = (ps_req_m | ps_wnext_m) ? ps_wdata_m : ps_wdata_s;   // the engine's word also while it continues its frame
     assign ps_be    = ps_req_m ? ps_be_m    : ps_be_s;
 
     // PSRAM window test, on the 64 KB block number
+    // words from a word index (A4..A1) to the end of its 32-byte block, 8 at most
+    function [4:0] blk_rem8(input [3:0] idx);
+        case (idx)
+        4'd9:  blk_rem8 = 5'd7;
+        4'd10: blk_rem8 = 5'd6;
+        4'd11: blk_rem8 = 5'd5;
+        4'd12: blk_rem8 = 5'd4;
+        4'd13: blk_rem8 = 5'd3;
+        4'd14: blk_rem8 = 5'd2;
+        4'd15: blk_rem8 = 5'd1;
+        default: blk_rem8 = 5'd8;
+        endcase
+    endfunction
     function hit(input [7:0] blk);
         hit = ps_en && (blk >= ps_base) && (blk < ps_top);
     endfunction
@@ -340,16 +376,8 @@ module bus_engine #(parameter SNOOP_AW = 9) (
     reg [3:0]  dbg_gone = 4'd0;                        // AS negated before our DTACK (the master ended the cycle without us)
     reg [2:0]  as_hi_cnt = 3'd0;                       // consecutive clocks with AS negated while another master owns the bus (saturates at 7)
     reg [3:0]  dbg_as1 = 4'd0;                         // AS negated for 1-2 clocks only: a glitch (a real negation lasts >= 1.5 bus clocks)
-    reg        as_short = 1'b0;                        // such a glitch happened since the last real negation
     reg [7:0]  dbg_dt8 = 8'd0;                         // DTACKs given
-    reg [3:0]  dbg_restart = 4'd0;                     // DTACK given after a glitch and before a real negation (the same cycle served again)
-    reg [3:0]  dbg_ownint = 4'd0;                      // own asserted while the slave FSM was busy
     reg        dbg_dt_prev = 1'b0;
-    reg [2:0]  ds_hi_cnt = 3'd0;                       // consecutive clocks with both strobes negated while AS stays asserted
-    reg [3:0]  dbg_dsg = 4'd0;                         // strobes negated for 1-2 clocks only while AS stayed asserted (a DS glitch)
-    reg [3:0]  dbg_asg_ds = 4'd0;                      // AS glitches during which a strobe stayed asserted (ignored by sl_end)
-    reg [7:0]  dbg_stale = 8'd0;                       // another master asserted AS while the DTACK input was still low (a stale DTACK from us)
-    reg        dbg_as_prev2 = 1'b1;
     reg         snoop_push;         // declared before the initial block below (iverilog needs declaration before use)
     initial begin
         own = 1'b1; bg_n = 1'b1;
@@ -511,6 +539,8 @@ module bus_engine #(parameter SNOOP_AW = 9) (
     // asserted and is ignored - the word and DTACK stay on the bus.  Waiting
     // 3 samples on AS instead delayed the release by 2 clocks and at 10 MHz
     // the DMAC's following write to the onboard RAM was lost 6% of the time.
+    reg  sl_hit = 1'b0;                                    // hit(la_i) a clock late: la_i settles well before the synchronised strobes
+    always @(posedge clk) sl_hit <= hit(la_i[23:16]);
     wire sl_as     = ~as_s[1];
     wire sl_end    = as_s[1] & uds_s[1] & lds_s[1];        // AS, UDS, LDS all negated (synchronised)
     wire sl_ds     = ~uds_s[1] | ~lds_s[1];
@@ -570,7 +600,7 @@ module bus_engine #(parameter SNOOP_AW = 9) (
             // seen as a read (bus driven, DTACK, nothing stored) lost 1 word in 10
             // of a burst on the real machine.  A read has DS with AS; a write has
             // DS a bus clock later, by which time R/W (and the data) are stable.
-            if (sl_active && sl_as && sl_ds && hit(la_i[23:16])) begin
+            if (sl_active && sl_as && sl_ds && sl_hit) begin
                 if (rw_s[1]) begin                         // read
                     if (sp_hit) begin                      // buffered: answer at once
                         sl_ld <= sp_hit_d;
@@ -677,32 +707,19 @@ module bus_engine #(parameter SNOOP_AW = 9) (
         // ---- slave-path counters ----
         dbg_dt_prev <= dtack_drv_r;
         if (dbg_clr) begin
-            dbg_gone <= 4'd0; dbg_as1 <= 4'd0; dbg_dt8 <= 8'd0; dbg_restart <= 4'd0; dbg_ownint <= 4'd0; dbg_stale <= 8'd0; dbg_dsg <= 4'd0; dbg_asg_ds <= 4'd0;
+            dbg_gone <= 4'd0; dbg_as1 <= 4'd0; dbg_dt8 <= 8'd0;
         end else begin
             if (own) as_hi_cnt <= 3'd0;
             else if (as_s[1]) begin if (as_hi_cnt != 3'd7) as_hi_cnt <= as_hi_cnt + 3'd1; end
             else begin
                 as_hi_cnt <= 3'd0;
-                if (as_hi_cnt == 3'd1 || as_hi_cnt == 3'd2) begin dbg_as1 <= dbg_as1 + 4'd1; as_short <= 1'b1; if (!uds_s[1] || !lds_s[1]) dbg_asg_ds <= dbg_asg_ds + 4'd1; end
-                if (as_hi_cnt == 3'd7) as_short <= 1'b0;
+                if (as_hi_cnt == 3'd1 || as_hi_cnt == 3'd2) dbg_as1 <= dbg_as1 + 4'd1;
             end
-            if (dtack_drv_r && !dbg_dt_prev) begin
-                dbg_dt8 <= dbg_dt8 + 8'd1;
-                if (as_short) begin dbg_restart <= dbg_restart + 4'd1; as_short <= 1'b0; end
-            end
-            if (own && sl != SL_IDLE) dbg_ownint <= dbg_ownint + 4'd1;
-            if (own || as_s[1]) ds_hi_cnt <= 3'd0;
-            else if (uds_s[1] && lds_s[1]) begin if (ds_hi_cnt != 3'd7) ds_hi_cnt <= ds_hi_cnt + 3'd1; end
-            else begin ds_hi_cnt <= 3'd0; if (ds_hi_cnt == 3'd1 || ds_hi_cnt == 3'd2) dbg_dsg <= dbg_dsg + 4'd1; end
-            if (!own && !as_s[1] && dbg_as_prev2 && dtack_s) dbg_stale <= dbg_stale + 8'd1;   // AS just asserted, DTACK input still low
+            if (dtack_drv_r && !dbg_dt_prev) dbg_dt8 <= dbg_dt8 + 8'd1;
         end
-        dbg_as_prev2 <= as_s[1];
         case (dbg_sel)
         3'd1: dbg_byte <= dbg_dt8;                       // DTACKs given (mod 256)
-        3'd2: dbg_byte <= {dbg_as1, dbg_restart};        // AS glitches (1-2 clocks) / DTACKs given after one (mod 16)
-        3'd3: dbg_byte <= {dbg_gone, dbg_ownint};        // cycles that ended before our DTACK / own while the FSM was busy (mod 16)
-        3'd4: dbg_byte <= dbg_stale;                     // AS asserted while DTACK was still low (mod 256)
-        3'd5: dbg_byte <= {dbg_dsg, dbg_asg_ds};         // DS glitches / AS glitches with a strobe still asserted (mod 16)
+        3'd2: dbg_byte <= {dbg_as1, dbg_gone};           // AS glitches (1-2 clocks) / cycles that ended before our DTACK (mod 16)
         default: dbg_byte <= 8'h00;
         endcase
         if (own && sl != SL_IDLE) begin                    // we took the bus back: reset the slave path
@@ -715,7 +732,12 @@ module bus_engine #(parameter SNOOP_AW = 9) (
     wire [3:0]  pf_cnt_n = pf_cnt + 4'd1;
     wire        pf_run_n = !p_bad && !(&la_o[15:1]) && (p_pf || pf_run);
     wire [23:1] pf_a_n   = la_o + 23'd1;
-    wire        grant_ok = br_s && !snoop_afull && (!cmd_rdy || c_abr);
+    reg         snoop_afull_r = 1'b0;    // a clock late (the FIFO keeps 768 words of margin): off the grant path's critical cone
+    reg         c_hit = 1'b0;            // hit(c_addr) a clock late; cmd_settle blanks the command branches while the head changes
+    reg  [1:0]  cmd_settle = 2'd0;
+    reg         cmd_rdy_d = 1'b0;
+    wire        cmd_fresh = cmd_rdy && !cmd_rdy_d;   // the head arrived this clock: c_hit is not yet for it
+    wire        grant_ok = br_s && !snoop_afull_r && (!cmd_rdy || c_abr);
     wire        next_is_write = cmd_rdy && !c_rw && (c_fc != 3'b111) && !grant_ok;
 
     // tick16h dispatch: used by IDLE and by the tail of END (so a 0-wait read
@@ -753,11 +775,13 @@ module bus_engine #(parameter SNOOP_AW = 9) (
                 wdog   <= 12'd0;
                 st <= ST_GISO;
             end
+        end else if (cmd_settle != 2'd0 || cmd_fresh) begin
+            st <= ST_IDLE;           // the head just changed or arrived: its registered decode settles first
         end else if (cmd_rdy && !c_rw && c_fc == 3'b111) begin   // CPU-space write: engine configuration, no bus cycle
             if (c_addr[3:1] == 3'd1) begin cfg_rd5 <= c_wdata[0]; cfg_valid <= 1'b1; end
             cmd_pop <= 1'b1;
             st <= ST_IDLE;
-        end else if (cmd_rdy && hit(c_addr[23:16])) begin
+        end else if (cmd_rdy && c_hit) begin
             // the Pi's command lands in the PSRAM window: serve it internally (no bus cycle)
             if (!ps_busy) begin
                 la_o    <= c_addr;   // (pf bookkeeping in ST_PS uses la_o/fc_o like ST_END)
@@ -774,6 +798,11 @@ module bus_engine #(parameter SNOOP_AW = 9) (
                 ps_addr_m  <= {c_addr, 1'b0};      // even address; the controller selects the byte from ps_be
                 ps_wdata_m <= c_word ? c_wdata : {c_wdata[7:0], c_wdata[7:0]};
                 ps_be_m    <= c_word ? 2'b11 : (c_a0 ? 2'b01 : 2'b10);
+                // a streamed read (the FIFO is empty: room for 8) fetches to the end of the 32-byte block
+                ps_len_m   <= (c_pf && c_rw && c_word) ? pf_len_c : 5'd1;
+                ps_nw      <= 4'd0;
+                wb_addr    <= c_addr; wb_init <= 1'b1;
+                wb_st      <= 3'd0;
                 cmd_pop <= 1'b1;
                 vpa_flag <= 1'b0;
                 pf_run <= 1'b0;
@@ -809,8 +838,8 @@ module bus_engine #(parameter SNOOP_AW = 9) (
             pf_run <= 1'b0;          // request pending, snoop FIFO full: wait
             rw_o <= 1'b1;
             st <= ST_IDLE;
-        end else if (s_run && s_cnt != 4'd8 && hit(s_a[23:16])) begin
-            if (!ps_busy) begin      // speculative word from the PSRAM
+        end else if (s_run && s_cnt <= 4'd4 && hit(s_a[23:16])) begin
+            if (!ps_busy) begin      // speculative words from the PSRAM: a burst once 4 words of room are free
                 la_o    <= s_a;
                 fc_o    <= s_fc;
                 rw_o    <= 1'b1;
@@ -824,13 +853,16 @@ module bus_engine #(parameter SNOOP_AW = 9) (
                 ps_we_m   <= 1'b0;
                 ps_addr_m <= {s_a, 1'b0};
                 ps_be_m   <= 2'b11;
+                ps_len_m  <= spec_len;   // (only dispatched from IDLE: a bus stream never runs into the window inside a 64 KB block)
+                ps_nw     <= 4'd0;
+                wb_st     <= 3'd0;
                 st <= ST_PS; ps_wd <= 12'd0;
             end else begin
                 rw_o <= 1'b1;
                 st <= ST_IDLE;
             end
-        end else if (s_run && s_cnt != 4'd8) begin
-            la_o    <= s_a;          // speculative word read, same FC as the command
+        end else if (s_run && s_cnt != 4'd8 && !hit(s_a[23:16])) begin
+            la_o    <= s_a;          // speculative word read on the bus (outside the window), same FC as the command
             fc_o    <= s_fc;
             rw_o    <= 1'b1;
             p_a0    <= 1'b0;
@@ -851,6 +883,12 @@ module bus_engine #(parameter SNOOP_AW = 9) (
     always @(posedge clk) begin
         cmd_pop <= 1'b0;
         snoop_push <= 1'b0;
+        ps_wnext_m <= 1'b0;
+        snoop_afull_r <= snoop_afull;
+        c_hit <= hit(c_addr[23:16]);
+        cmd_rdy_d <= cmd_rdy;
+        if (cmd_pop) cmd_settle <= 2'd3; else if (cmd_settle != 2'd0) cmd_settle <= cmd_settle - 2'd1;
+        cont_ok <= cmd_rdy && !c_rw && c_word && (c_fc == fc_o) && (c_addr == wb_next) && (wb_next[4:1] != 4'd0);   // the next word of the open frame, inside its 32-byte block
         ps_req_m <= 1'b0;
 
         if (flags_clr) begin
@@ -1003,16 +1041,41 @@ module bus_engine #(parameter SNOOP_AW = 9) (
 
         ST_PS: begin                     // (clk) PSRAM access; no bus activity
             ps_wd <= ps_wd + 12'd1;
+            if (wb_init) begin wb_next <= wb_addr + 23'd1; wb_init <= 1'b0; end   // (the frame takes several clocks to open: ready in time)
+            // streamed read: every word of the burst goes to the FIFO as it arrives
+            if (ps_rvalid && (p_pf || p_spec)) begin
+                pf_q[pf_wp[2:0]] <= ps_rword;
+                pf_wp <= pf_wp + 4'd1;
+                ps_nw <= ps_nw + 4'd1;                 // words of the burst received (= its length at ack)
+            end
+            // word write: continue the frame with the next command when it is the
+            // next word of the same 32-byte block (popped once the controller took it)
+            case (wb_st)
+            3'd1: wb_st <= 3'd3;                         // offered: the controller sees it this clock, answers the next
+            3'd3: begin
+                if (ps_wtaken) begin cmd_pop <= 1'b1; wb_addr <= wb_next; wb_next <= wb_next + 23'd1; wb_st <= 3'd2; end   // taken: pop it
+                else wb_st <= 3'd0;                      // refused (the frame is closing): it stays queued for a new frame
+            end
+            3'd2: wb_st <= 3'd4;                         // the FIFO advances, its RAM output follows, cont_ok follows that
+            3'd4: wb_st <= 3'd5;
+            3'd5: wb_st <= 3'd0;
+            default:
+                if (!p_rw && p_word && ps_wmore && cont_ok && !wb_init) begin
+                    ps_wdata_m <= c_wdata;
+                    ps_wnext_m <= 1'b1;
+                    wb_st      <= 3'd1;
+                end
+            endcase
             if (&ps_wd) begin            // no ack in ~64 us: the request was lost - fail the command, do not hang the Pi
                 timeout_flag <= 1'b1;
                 pf_run <= 1'b0;
                 st <= passive ? ST_PASSIVE : ST_IDLE;
             end else if (ps_ack) begin
                 if (p_pf || p_spec) begin
-                    pf_q[pf_wp[2:0]] <= ps_rdata;
-                    pf_wp <= pf_wp + 4'd1;
-                    pf_run <= pf_run_n;  // (p_bad is 0: keep streaming to the end of the 64 KB block)
-                    pf_a   <= pf_a_n;
+                    // the burst (ps_nw words from la_o, inside one 32-byte block) ends the
+                    // 64 KB block when it started in its last 32 bytes and reached word 15
+                    pf_run <= !((&la_o[15:5]) && (({1'b0, la_o[4:1]} + {1'b0, ps_nw}) == 5'd16)) && (p_pf || pf_run);
+                    pf_a   <= la_o + {19'd0, ps_nw};
                     if (p_pf) pf_fc <= fc_o;
                 end else if (p_rw)
                     rdata <= p_word ? ps_rdata : (p_a0 ? {8'h00, ps_rdata[7:0]} : {8'h00, ps_rdata[15:8]});
@@ -1029,16 +1092,17 @@ module bus_engine #(parameter SNOOP_AW = 9) (
             end else if (cmd_rdy && !c_rw && c_fc == 3'b111) begin   // configuration write: consumed as usual
                 if (c_addr[3:1] == 3'd1) begin cfg_rd5 <= c_wdata[0]; cfg_valid <= 1'b1; end
                 cmd_pop <= 1'b1;
-            end else if (cmd_rdy && hit(c_addr[23:16]) && !ps_busy && sl == SL_IDLE) begin
+            end else if (cmd_rdy && c_hit && cmd_settle == 2'd0 && !cmd_fresh && !ps_busy && sl == SL_IDLE) begin
                 p_a0 <= c_a0; p_rw <= c_rw; p_word <= c_word; p_pf <= 1'b0; p_spec <= 1'b0; p_bad <= 1'b0;
                 ps_req_m   <= 1'b1;
                 ps_we_m    <= !c_rw;
                 ps_addr_m  <= {c_addr, 1'b0};      // even address; the controller selects the byte from ps_be
                 ps_wdata_m <= c_word ? c_wdata : {c_wdata[7:0], c_wdata[7:0]};
                 ps_be_m    <= c_word ? 2'b11 : (c_a0 ? 2'b01 : 2'b10);
+                ps_len_m   <= 5'd1; ps_nw <= 4'd0; wb_addr <= c_addr; wb_init <= 1'b1; wb_st <= 3'd0;
                 cmd_pop  <= 1'b1;
                 st <= ST_PS; ps_wd <= 12'd0;
-            end else if (cmd_rdy && !hit(c_addr[23:16])) begin
+            end else if (cmd_rdy && !c_hit && cmd_settle == 2'd0 && !cmd_fresh) begin
                 cmd_pop <= 1'b1;         // no bus for the Pi in this mode: fail the command
                 timeout_flag <= 1'b1;
                 if (c_rw) rdata <= 16'hFFFF;

@@ -2611,10 +2611,9 @@ static int exec_cmd (const char *line, put_fn out, void *ctx,
         if (*p == 'c') { hw_slave_dbg (7, 1); hw_slave_dbg (0, 0); R = "slave debug: counters cleared\r\n"; }
         else
         {
-            unsigned d = hw_slave_dbg (1, 0), g = hw_slave_dbg (2, 0), o = hw_slave_dbg (3, 0), st = hw_slave_dbg (4, 0), ds = hw_slave_dbg (5, 0);
+            unsigned d = hw_slave_dbg (1, 0), g = hw_slave_dbg (2, 0);
             hw_slave_dbg (0, 0);
-            R.Format ("slave debug: DTACKs %u (mod 256) | AS glitches (negated 1-2 clocks only) %u, of which with a strobe still asserted %u | DTACK after a glitch %u | DS glitches %u | AS gone before DTACK %u | own while busy %u (mod 16) | AS asserted with DTACK still low %u (mod 256)\r\n",
-                      d, g >> 4, ds & 15, g & 15, ds >> 4, o >> 4, o & 15, st);
+            R.Format ("slave debug: DTACKs %u (mod 256) | AS glitches (negated 1-2 clocks only) %u | AS gone before DTACK %u (mod 16)\r\n", d, g >> 4, g & 15);
         }
     }
     else if (p[0] == 'd' && p[1] == 't' && p[2] == 'k')    // dtk [0|1]: core 2.1 DTACK driver self test (Q4 -> bus DTACK) seen through the FPGA's own DTACK input
@@ -2979,6 +2978,7 @@ static void fpga_version_fixup (void)
             { 0x3B251A61, 0x010001 },   // 1.0.1 rc16 (no output stage: cold-start write loss at 16 MHz, docs 56.13)
             { 0xECA6D487, 0x010200 },   // 1.2.0 (1.2.0: bus outputs from IO registers clocked by the bus clock, docs 57: no output delay, no per-bitstream tuning; configuration register 1 = rd5, register 0 ignored)
             { 0x8AA9851B, 0x020000 },   // 2.0.0 (core 2.1 PSRAM window as a bus slave, cycle end = AS+UDS+LDS negated, DTACK pin gated by the raw AS)
+            { 0x10F8C8F2, 0x020000 },   // 2.0.0 (+ PSRAM bursts on the Pi path: streamed reads to the 32-byte block end, posted writes continue an open frame)
         };
         for (unsigned i = 0; i < sizeof known / sizeof known[0]; i++) if (known[i].sum == sum && len == 135100) { flags = known[i].ver; from = "release table"; }
     }
