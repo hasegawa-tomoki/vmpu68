@@ -2592,11 +2592,10 @@ static int exec_cmd (const char *line, put_fn out, void *ctx,
         if (*p == 'c') { hw_slave_dbg (7, 1); hw_slave_dbg (0, 0); R = "slave debug: counters cleared\r\n"; }
         else
         {
-            unsigned pg[8];
-            for (unsigned i = 1; i < 8; i++) pg[i] = hw_slave_dbg (i, 0);
+            unsigned d = hw_slave_dbg (1, 0), g = hw_slave_dbg (2, 0), o = hw_slave_dbg (3, 0), st = hw_slave_dbg (4, 0), ds = hw_slave_dbg (5, 0);
             hw_slave_dbg (0, 0);
-            R.Format ("slave debug: DTACKs %u (mod 256) | AS negated for only 1/2/3/4-6 clocks: %u/%u/%u/%u | DTACK after a short negation %u (last word served %04X) | own while busy %u | last 1-clock negation %u clocks after DTACK\r\n",
-                      pg[3], pg[1] >> 4, pg[1] & 15, pg[2] >> 4, pg[2] & 15, pg[4] >> 4, (pg[5] << 8) | pg[6], pg[4] & 15, pg[7]);
+            R.Format ("slave debug: DTACKs %u (mod 256) | AS glitches (negated 1-2 clocks only) %u, of which with a strobe still asserted %u | DTACK after a glitch %u | DS glitches %u | AS gone before DTACK %u | own while busy %u (mod 16) | AS asserted with DTACK still low %u (mod 256)\r\n",
+                      d, g >> 4, ds & 15, g & 15, ds >> 4, o >> 4, o & 15, st);
         }
     }
     else if (p[0] == 'd' && p[1] == 't' && p[2] == 'k')    // dtk [0|1]: core 2.1 DTACK driver self test (Q4 -> bus DTACK) seen through the FPGA's own DTACK input
@@ -3910,37 +3909,10 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
     hw_bus_read (0x000000, 1, &m3);
     hw_clear_fault ();
     m_Timer.MsDelay (bPowerOn ? 200 : 20);     // settle: supplies at power-on, peripherals after a button reset
-    // main RAM size: the bus probe (the fixed "ram=" setting was dropped in
-    // 2.0); a change remaps the shadow (the resync below then reads the whole of it)
-    // core 2.1 PSRAM: probe the onboard RAM with the window off, then map the
-    // PSRAM above it up to 12 MB (the 68000's main RAM limit) and serve
-    // other masters there as a bus slave (DMA into the extension).
-    hw_psram_cfg (0, 0, 0, 0, 0);
-    uint32_t onboard = probe_main_ram ();
-    s_psram_on = FALSE;
-    char why[64] = "";
-    if (cfg_psram () && onboard && onboard < 0xC00000)
-    {
-        s_psram_on = probe_psram_window (onboard, why, sizeof why);   // scanned, never taken from the diagnostics bit alone
-        strncpy (s_psram_scan, s_psram_on ? "passed" : why, sizeof s_psram_scan - 1); s_psram_scan[sizeof s_psram_scan - 1] = 0;
-    }
-    else
-        strncpy (s_psram_scan, cfg_psram () ? "skipped (onboard RAM 12 MB or not readable)" : "off by cfg psram=0", sizeof s_psram_scan - 1);
-    uint32_t ram = s_psram_on ? 0xC00000 : onboard;
-    boolean bRamChanged = FALSE;
-    if (ram && ram != emu68k_ram_size ())
-    {
-        emu68k_set_ram_size (ram);
-        bRamChanged = TRUE;
-    }
-    CLogger::Get ()->Write (FromKernel, LogNotice, "main RAM %u MB (%s, onboard %u MB%s)%s", emu68k_ram_size () >> 20,
-                    ram ? "probed" : "probe found nothing, kept", onboard >> 20,
-                    s_psram_on ? " + PSRAM" : "", bRamChanged ? " - shadow remapped" : "");
-    if (s_psram_on)
-        CLogger::Get ()->Write (FromKernel, LogNotice, "PSRAM window: %u MB-%u MB (onboard RAM %u MB, scan passed)", onboard >> 20, 12u, onboard >> 20);
-    else if (cfg_psram () && onboard && onboard < 0xC00000)
-        CLogger::Get ()->Write (FromKernel, LogNotice, "PSRAM window: off (scan failed: %s; diagnostics bit %u)", why, hw_psram_present () ? 1u : 0u);
-    // Bus clock: the XVI's 10/16 MHz switch (or an overclock).  The timing
+    // Bus clock first: a reset during which the XVI's clock switch changed the
+    // clock must be redone before the RAM probe below (2026-10-15: the probe
+    // found nothing at such a reset and the PSRAM window stayed off while the
+    // RAM size was kept at 12 MB).  The timing
     // class for the measured clock comes from SD:/vmpu68-bus.json (or the
     // built-in 10/16 MHz defaults): I/O spacing, the first-poll wait, ai
     // writes and the write-data setup - at 16 MHz main RAM lost about 1 in
@@ -3970,6 +3942,46 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
         hw_clear_fault ();
         m_Timer.MsDelay (200);
     }
+    // main RAM size: the bus probe (the fixed "ram=" setting was dropped in
+    // 2.0); a change remaps the shadow (the resync below then reads the whole of it)
+    // core 2.1 PSRAM: probe the onboard RAM with the window off, then map the
+    // PSRAM above it up to 12 MB (the 68000's main RAM limit) and serve
+    // other masters there as a bus slave (DMA into the extension).
+    unsigned pw_base = 0, pw_top = 0; int pw_en = 0, pw_slave = 0, pw_passive = 0;
+    hw_psram_get (&pw_base, &pw_top, &pw_en, &pw_slave, &pw_passive);   // the window as it was (kept if the bus is unreadable now)
+    hw_psram_cfg (0, 0, 0, 0, 0);
+    uint32_t onboard = probe_main_ram ();
+    s_psram_on = FALSE;
+    char why[64] = "";
+    if (cfg_psram () && onboard && onboard < 0xC00000)
+    {
+        s_psram_on = probe_psram_window (onboard, why, sizeof why);   // scanned, never taken from the diagnostics bit alone
+        strncpy (s_psram_scan, s_psram_on ? "passed" : why, sizeof s_psram_scan - 1); s_psram_scan[sizeof s_psram_scan - 1] = 0;
+    }
+    else if (!onboard && pw_en)
+    {
+        // the probe read nothing (the machine is not taking bus cycles yet):
+        // the RAM size is kept below, so keep the window that backs it too
+        hw_psram_cfg (pw_base, pw_top, pw_en, pw_slave, pw_passive);
+        s_psram_on = TRUE;
+        strncpy (s_psram_scan, "kept (onboard RAM not readable at this reset)", sizeof s_psram_scan - 1);
+    }
+    else
+        strncpy (s_psram_scan, cfg_psram () ? "skipped (onboard RAM 12 MB or not readable)" : "off by cfg psram=0", sizeof s_psram_scan - 1);
+    uint32_t ram = s_psram_on ? 0xC00000 : onboard;
+    boolean bRamChanged = FALSE;
+    if (ram && ram != emu68k_ram_size ())
+    {
+        emu68k_set_ram_size (ram);
+        bRamChanged = TRUE;
+    }
+    CLogger::Get ()->Write (FromKernel, LogNotice, "main RAM %u MB (%s, onboard %u MB%s)%s", emu68k_ram_size () >> 20,
+                    ram ? "probed" : "probe found nothing, kept", onboard >> 20,
+                    s_psram_on ? " + PSRAM" : "", bRamChanged ? " - shadow remapped" : "");
+    if (s_psram_on)
+        CLogger::Get ()->Write (FromKernel, LogNotice, "PSRAM window: %u MB-%u MB (onboard RAM %u MB, scan passed)", onboard >> 20, 12u, onboard >> 20);
+    else if (cfg_psram () && onboard && onboard < 0xC00000)
+        CLogger::Get ()->Write (FromKernel, LogNotice, "PSRAM window: off (scan failed: %s; diagnostics bit %u)", why, hw_psram_present () ? 1u : 0u);
     s_bus_cls = cfg_bus_select (s_bus_mhz10);
     apply_smi_cfg ();                          // SMI strobe timing follows the clock class (10 vs 16 MHz)
     const cfg_bus_class *c = s_bus_cls;

@@ -336,23 +336,20 @@ module bus_engine #(parameter SNOOP_AW = 9) (
     endfunction
 
     reg dtack_drv_r;                 // the slave path's DTACK (dtack_drv also carries the self test)
-    reg [3:0] dbg_ashit = 4'd0, dbg_start = 4'd0, dbg_dtack = 4'd0, dbg_berr = 4'd0;   // slave-path debug counters
-    reg [3:0] dbg_gone = 4'd0;                        // AS negated before our DTACK (the master ended the cycle without us)
-    // AS seen negated for only 1/2/3/4-6 clocks before asserting again, while
-    // another master owns the bus (a real negation lasts >= 1.5 bus clocks):
-    // glitches as the FSM's synchronised AS sees them
-    reg [2:0]  as_hi_cnt = 3'd0;
-    reg [3:0]  dbg_as1 = 4'd0, dbg_as2 = 4'd0, dbg_as3 = 4'd0, dbg_as4 = 4'd0;
-    reg        as_short = 1'b0;                        // a short negation happened since the last long one
-    reg [7:0]  dbg_dt8 = 8'd0;                         // DTACKs given (8 bits)
-    reg [3:0]  dbg_restart = 4'd0;                     // DTACK given after a short AS negation (the same cycle served again)
-    reg [15:0] dbg_rsd = 16'd0;                        // the word served at the last such DTACK
+    // ---- slave-path counters (console sld; selecting page 7 clears them) ----
+    reg [3:0]  dbg_gone = 4'd0;                        // AS negated before our DTACK (the master ended the cycle without us)
+    reg [2:0]  as_hi_cnt = 3'd0;                       // consecutive clocks with AS negated while another master owns the bus (saturates at 7)
+    reg [3:0]  dbg_as1 = 4'd0;                         // AS negated for 1-2 clocks only: a glitch (a real negation lasts >= 1.5 bus clocks)
+    reg        as_short = 1'b0;                        // such a glitch happened since the last real negation
+    reg [7:0]  dbg_dt8 = 8'd0;                         // DTACKs given
+    reg [3:0]  dbg_restart = 4'd0;                     // DTACK given after a glitch and before a real negation (the same cycle served again)
     reg [3:0]  dbg_ownint = 4'd0;                      // own asserted while the slave FSM was busy
-    reg [7:0]  dbg_glat = 8'd0;                        // clocks from DTACK to the last 1-clock AS negation seen while holding DTACK (255 = none/over)
-    reg [9:0] dbg_hold = 10'd0;      // clocks from our DTACK assertion to the master's AS negation (last cycle; /4 in page 1)
-    reg [7:0] dbg_hold_q = 8'd0;
-    reg [1:0] dbg_wbe = 2'd0; reg [5:0] dbg_waddr = 6'd0; reg [7:0] dbg_wdata = 8'd0;   // last slave write (debug pages 2/3)
-    reg dbg_as_prev = 1'b0, dbg_berr_prev = 1'b0, dbg_dt_prev = 1'b0;
+    reg        dbg_dt_prev = 1'b0;
+    reg [2:0]  ds_hi_cnt = 3'd0;                       // consecutive clocks with both strobes negated while AS stays asserted
+    reg [3:0]  dbg_dsg = 4'd0;                         // strobes negated for 1-2 clocks only while AS stayed asserted (a DS glitch)
+    reg [3:0]  dbg_asg_ds = 4'd0;                      // AS glitches during which a strobe stayed asserted (ignored by sl_end)
+    reg [7:0]  dbg_stale = 8'd0;                       // another master asserted AS while the DTACK input was still low (a stale DTACK from us)
+    reg        dbg_as_prev2 = 1'b1;
     reg         snoop_push;         // declared before the initial block below (iverilog needs declaration before use)
     initial begin
         own = 1'b1; bg_n = 1'b1;
@@ -499,15 +496,23 @@ module bus_engine #(parameter SNOOP_AW = 9) (
                SL_RD_PF = 4'd4, SL_HOLD = 4'd5, SL_REL1 = 4'd6, SL_REL2 = 4'd7, SL_WR0 = 4'd8,
                SL_RD_DT = 4'd9;   // the word is on the bus (IO register captured it at a rising edge): DTACK
     reg [3:0] sl = SL_IDLE;
-    assign dtack_drv = dtack_drv_r | (dtack_test && own && (st == ST_IDLE));   // self test: driver on while idle
+    // The DTACK driver is an open-drain MOSFET on EXDTACK (1.2 k pull-up): the
+    // line needs ~100 ns to rise once released, and the FSM releases only
+    // after the 3-sample AS check below.  Gate the pin with the raw AS input
+    // so that DTACK goes away the moment the master negates AS; a glitch on
+    // AS then drops DTACK for a few ns, which the master at worst sees as a
+    // missed sample (one more wait state) while the data stays driven.
+    assign dtack_drv = (dtack_drv_r & ~as_n_i) | (dtack_test && own && (st == ST_IDLE));   // self test: driver on while idle
     wire sl_active = !own && ps_slave && ps_en;
-    // AS asserted (synchronised).  Negation is believed only after 3
-    // consecutive samples (a real negation lasts >= 1.5 bus clocks, a crosstalk
-    // glitch 1-2 clocks): the slave path must not drop the word and DTACK
-    // while the master is still in the cycle.
-    reg  [2:0] as_hi_s = 3'd0;
-    always @(posedge clk) as_hi_s <= {as_hi_s[1:0], as_s[1]};
-    wire sl_as     = ~(as_s[1] & as_hi_s[0] & as_hi_s[1]);
+    // AS asserted (synchronised) starts a cycle; the cycle is over only when
+    // AS and both data strobes are negated.  A real end negates them together
+    // (S7), so this adds no delay; a glitch on AS alone (seen on the 2.1 board
+    // while we drive data, about 1 in 2000 slave reads) leaves a strobe
+    // asserted and is ignored - the word and DTACK stay on the bus.  Waiting
+    // 3 samples on AS instead delayed the release by 2 clocks and at 10 MHz
+    // the DMAC's following write to the onboard RAM was lost 6% of the time.
+    wire sl_as     = ~as_s[1];
+    wire sl_end    = as_s[1] & uds_s[1] & lds_s[1];        // AS, UDS, LDS all negated (synchronised)
     wire sl_ds     = ~uds_s[1] | ~lds_s[1];
     // Read-ahead for the slave path: two 2-word buffers (pairs).  After a read
     // of word X the words X+1.. are fetched two per PSRAM frame into a free
@@ -593,7 +598,7 @@ module bus_engine #(parameter SNOOP_AW = 9) (
             end
         end
         SL_WR0: begin                                      // data strobes settled, data valid
-            if (!sl_as) sl <= SL_IDLE;
+            if (sl_end) sl <= SL_IDLE;
             else if (ps_free) begin                        // (a read-ahead frame may still be running)
                 ps_req_s   <= 1'b1; ps_we_s <= 1'b1;
                 ps_addr_s  <= {la_i, 1'b0};
@@ -604,7 +609,7 @@ module bus_engine #(parameter SNOOP_AW = 9) (
             end
         end
         SL_RD: begin
-            if (!sl_as) begin sl <= SL_IDLE; dbg_gone <= dbg_gone + 4'd1; end   // cycle gone (bus error timer)
+            if (sl_end) begin sl <= SL_IDLE; dbg_gone <= dbg_gone + 4'd1; end   // cycle gone (bus error timer)
             else if (ps_ack) begin
                 sl_ld   <= ps_rdata;
                 sl_oe_n <= 1'b1;                           // buffer off before flipping
@@ -612,7 +617,7 @@ module bus_engine #(parameter SNOOP_AW = 9) (
             end
         end
         SL_RD_PF: begin                                    // waiting for the read-ahead holding this word
-            if (!sl_as) begin sl <= SL_IDLE; dbg_gone <= dbg_gone + 4'd1; end
+            if (sl_end) begin sl <= SL_IDLE; dbg_gone <= dbg_gone + 4'd1; end
             else if (ps_ack && sp_dirty) sl <= SL_IDLE;    // overwritten while in flight: read it for real
             else if (ps_ack) begin
                 sl_ld <= (sp_a == la_i) ? ps_rdata : ps_rdata2;   // (sp_a1 == la_i otherwise)
@@ -636,7 +641,7 @@ module bus_engine #(parameter SNOOP_AW = 9) (
             // sl_ld has been stable for >= 3 clk here, so the first tick16 (a
             // rising edge detected at least a clk after sl_ld settled) means the
             // output register holds it and the word is on the bus: DTACK now.
-            if (!sl_as) begin                              // cycle gone (bus error timer)
+            if (sl_end) begin                              // cycle gone (bus error timer)
                 sl_oe_n <= 1'b1;
                 sl <= SL_REL1;
                 dbg_gone <= dbg_gone + 4'd1;
@@ -651,7 +656,7 @@ module bus_engine #(parameter SNOOP_AW = 9) (
                 sp_out <= 1'b1; sp_sel <= !pa_free; sp_a <= sp_next; sp_a1 <= sp_next + 23'd1; sp_two <= !sp_last; sp_dirty <= 1'b0;
                 sp_next <= sp_next + (sp_last ? 23'd1 : 23'd2);
             end
-            if (!sl_as) begin
+            if (sl_end) begin
                 dtack_drv_r <= 1'b0;
                 sl_oe_n <= 1'b1;
                 sl <= SL_REL1;
@@ -669,51 +674,37 @@ module bus_engine #(parameter SNOOP_AW = 9) (
         default: sl <= SL_IDLE;
         endcase
         // ---- slave-path debug (page 1: live state, 2: AS-in-window / starts, 3: DTACKs / BERRs during our cycle) ----
-        dbg_as_prev   <= sl_as;
-        dbg_berr_prev <= berr_s;
-        dbg_dt_prev   <= dtack_drv_r;
+        // ---- slave-path counters ----
+        dbg_dt_prev <= dtack_drv_r;
         if (dbg_clr) begin
-            dbg_ashit <= 4'd0; dbg_start <= 4'd0; dbg_dtack <= 4'd0; dbg_berr <= 4'd0; dbg_gone <= 4'd0;
-            dbg_as1 <= 4'd0; dbg_as2 <= 4'd0; dbg_as3 <= 4'd0; dbg_as4 <= 4'd0; dbg_dt8 <= 8'd0; dbg_restart <= 4'd0; dbg_ownint <= 4'd0; dbg_rsd <= 16'd0; dbg_glat <= 8'd255;
+            dbg_gone <= 4'd0; dbg_as1 <= 4'd0; dbg_dt8 <= 8'd0; dbg_restart <= 4'd0; dbg_ownint <= 4'd0; dbg_stale <= 8'd0; dbg_dsg <= 4'd0; dbg_asg_ds <= 4'd0;
         end else begin
             if (own) as_hi_cnt <= 3'd0;
             else if (as_s[1]) begin if (as_hi_cnt != 3'd7) as_hi_cnt <= as_hi_cnt + 3'd1; end
             else begin
                 as_hi_cnt <= 3'd0;
-                case (as_hi_cnt)
-                3'd1: begin dbg_as1 <= dbg_as1 + 4'd1; if (dtack_drv_r) dbg_glat <= (dbg_hold[9:8] != 2'd0) ? 8'd255 : dbg_hold[7:0]; end
-                3'd2: dbg_as2 <= dbg_as2 + 4'd1;
-                3'd3: dbg_as3 <= dbg_as3 + 4'd1;
-                3'd4, 3'd5, 3'd6: dbg_as4 <= dbg_as4 + 4'd1;
-                default: ;
-                endcase
-                if (as_hi_cnt != 3'd0 && as_hi_cnt != 3'd7) as_short <= 1'b1;
+                if (as_hi_cnt == 3'd1 || as_hi_cnt == 3'd2) begin dbg_as1 <= dbg_as1 + 4'd1; as_short <= 1'b1; if (!uds_s[1] || !lds_s[1]) dbg_asg_ds <= dbg_asg_ds + 4'd1; end
                 if (as_hi_cnt == 3'd7) as_short <= 1'b0;
             end
             if (dtack_drv_r && !dbg_dt_prev) begin
                 dbg_dt8 <= dbg_dt8 + 8'd1;
-                if (as_short) begin dbg_restart <= dbg_restart + 4'd1; dbg_rsd <= sl_ld; as_short <= 1'b0; end
+                if (as_short) begin dbg_restart <= dbg_restart + 4'd1; as_short <= 1'b0; end
             end
             if (own && sl != SL_IDLE) dbg_ownint <= dbg_ownint + 4'd1;
-            if (sl_as && !dbg_as_prev && !own && hit(la_i[23:16])) dbg_ashit <= dbg_ashit + 4'd1;
-            if (sl == SL_IDLE && sl_active && sl_as && sl_ds && hit(la_i[23:16])) dbg_start <= dbg_start + 4'd1;
-            if (dtack_drv_r && !dbg_dt_prev) dbg_dtack <= dbg_dtack + 4'd1;
-            if (berr_s && !dbg_berr_prev && sl != SL_IDLE) dbg_berr <= dbg_berr + 4'd1;
+            if (own || as_s[1]) ds_hi_cnt <= 3'd0;
+            else if (uds_s[1] && lds_s[1]) begin if (ds_hi_cnt != 3'd7) ds_hi_cnt <= ds_hi_cnt + 3'd1; end
+            else begin ds_hi_cnt <= 3'd0; if (ds_hi_cnt == 3'd1 || ds_hi_cnt == 3'd2) dbg_dsg <= dbg_dsg + 4'd1; end
+            if (!own && !as_s[1] && dbg_as_prev2 && dtack_s) dbg_stale <= dbg_stale + 8'd1;   // AS just asserted, DTACK input still low
         end
-        if (dtack_drv_r && !dbg_dt_prev) dbg_hold <= 10'd0;
-        else if (dtack_drv_r && dbg_hold != 10'h3FF) dbg_hold <= dbg_hold + 10'd1;
-        if (dtack_drv_r && !sl_as) dbg_hold_q <= dbg_hold[9:2];   // AS negated while we hold DTACK: latch /4 (255 = >= 16 us)
+        dbg_as_prev2 <= as_s[1];
         case (dbg_sel)
-        3'd1: dbg_byte <= {dbg_as1, dbg_as2};            // AS negated for 1 / 2 clocks only (mod 16)
-        3'd2: dbg_byte <= {dbg_as3, dbg_as4};            // AS negated for 3 / 4-6 clocks only (mod 16)
-        3'd3: dbg_byte <= dbg_dt8;                       // DTACKs given (mod 256)
-        3'd4: dbg_byte <= {dbg_restart, dbg_ownint};     // DTACKs after a short AS negation / own while the FSM was busy (mod 16)
-        3'd5: dbg_byte <= dbg_rsd[15:8];                 // word served at the last such DTACK
-        3'd6: dbg_byte <= dbg_rsd[7:0];
-        3'd7: dbg_byte <= dbg_glat;                      // clocks from DTACK to the last 1-clock AS negation while holding DTACK
+        3'd1: dbg_byte <= dbg_dt8;                       // DTACKs given (mod 256)
+        3'd2: dbg_byte <= {dbg_as1, dbg_restart};        // AS glitches (1-2 clocks) / DTACKs given after one (mod 16)
+        3'd3: dbg_byte <= {dbg_gone, dbg_ownint};        // cycles that ended before our DTACK / own while the FSM was busy (mod 16)
+        3'd4: dbg_byte <= dbg_stale;                     // AS asserted while DTACK was still low (mod 256)
+        3'd5: dbg_byte <= {dbg_dsg, dbg_asg_ds};         // DS glitches / AS glitches with a strobe still asserted (mod 16)
         default: dbg_byte <= 8'h00;
         endcase
-        if (ps_req_s && ps_we_s) begin dbg_wbe <= ps_be_s; dbg_waddr <= ps_addr_s[6:1]; dbg_wdata <= ps_wdata_s[7:0]; end
         if (own && sl != SL_IDLE) begin                    // we took the bus back: reset the slave path
             sl <= SL_IDLE; dtack_drv_r <= 1'b0; sl_oe_n <= 1'b0; sl_drive <= 1'b0; sl_dir <= 1'b0;
         end
