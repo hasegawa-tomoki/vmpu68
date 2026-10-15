@@ -6,7 +6,6 @@
 static char s_Name[CFG_NAME_MAX] = "";
 static char s_VScsi[7][128]; static int s_VScsiRO[7];
 static unsigned s_PSRAM = 1;            // psram=<0|1>: core 2.1 PSRAM window (main RAM up to 12 MB)
-static unsigned s_RamMB;                // ram=<MB>, 0 = auto
 static unsigned s_MHz;                  // mhz=<n>, 0 = unlimited
 static unsigned s_WB = 1;               // wb=<0|1>, default write-back
 static unsigned s_JIT = 1;              // jit=<0|1>, default on (1.1.0; was off)
@@ -30,7 +29,6 @@ static void set_name (const char *v)
 void cfg_load (void)
 {
     s_Name[0] = 0;
-    s_RamMB = 0;
     s_MHz = 0;
     s_WB = 1;
     s_Board = 0;
@@ -57,13 +55,6 @@ void cfg_load (void)
             while (v[n] && v[n] != '\r' && v[n] != '\n' && v[n] != ',' && n < sizeof s_VScsi[0] - 1) { s_VScsi[id][n] = v[n]; n++; }
             s_VScsi[id][n] = 0;
             s_VScsiRO[id] = (v[n] == ',' && v[n + 1] == 'r' && v[n + 2] == 'o') ? 1 : 0;
-        }
-        else if (strncmp (p, "ram=", 4) == 0)
-        {
-            unsigned n = 0;
-            for (const char *q = p + 4; *q >= '0' && *q <= '9'; q++)
-                n = n * 10 + (*q - '0');
-            s_RamMB = n <= 12 ? n : 0;      // X68000 main RAM tops out at 12 MB
         }
         else if (strncmp (p, "mhz=", 4) == 0)
         {
@@ -124,7 +115,6 @@ unsigned cfg_psram (void) { return s_PSRAM; }
 void cfg_set_psram (unsigned on) { s_PSRAM = on ? 1 : 0; }
 const char *cfg_vscsi (unsigned id, int *ro) { if (id > 6) return ""; if (ro) *ro = s_VScsiRO[id]; return s_VScsi[id]; }
 void cfg_set_vscsi (unsigned id, const char *path, int ro) { if (id > 6) return; strncpy (s_VScsi[id], path ? path : "", sizeof s_VScsi[id] - 1); s_VScsi[id][sizeof s_VScsi[id] - 1] = 0; s_VScsiRO[id] = ro ? 1 : 0; }
-void cfg_set_ram (unsigned mb) { s_RamMB = mb <= 12 ? mb : 0; }
 
 // Rewrite the file: lines with the keys we own (name=, ram=, mhz=, wb=, jit=, sramboot=, board=, smi=)
 // are replaced, everything else (comments, hw=, unknown keys) is kept as it was.
@@ -139,7 +129,7 @@ int cfg_save (void)
         {
             const char *p = line; while (*p == ' ' || *p == '\t') p++;
             if (strncmp (p, "mhz=", 4) == 0 || strncmp (p, "wb=", 3) == 0 || strncmp (p, "jit=", 4) == 0 || strncmp (p, "sramboot=", 9) == 0 || strncmp (p, "board=", 6) == 0
-             || strncmp (p, "name=", 5) == 0 || strncmp (p, "ram=", 4) == 0 || strncmp (p, "smi=", 4) == 0
+             || strncmp (p, "name=", 5) == 0 || strncmp (p, "ram=", 4) == 0 /* dropped in 2.0: always probed */ || strncmp (p, "smi=", 4) == 0
              || strncmp (p, "psram=", 6) == 0 || strncmp (p, "vboot=", 6) == 0   // vboot: a short-lived 2026-10-12 experiment, dropped from old files
              || (strncmp (p, "vscsi", 5) == 0 && p[5] >= '0' && p[5] <= '6' && p[6] == '=')) continue;
             unsigned n = 0; while (line[n] && line[n] != '\r' && line[n] != '\n') n++;
@@ -157,7 +147,6 @@ int cfg_save (void)
     char tail[160]; unsigned n = 0;
     const char *a;
     if (s_Name[0]) { a = "name="; while (*a) tail[n++] = *a++; a = s_Name; while (*a) tail[n++] = *a++; tail[n++] = '\n'; }
-    if (s_RamMB)   { a = "ram=";  while (*a) tail[n++] = *a++; { char d[8]; unsigned k = 0, v = s_RamMB; do { d[k++] = (char) ('0' + v % 10); v /= 10; } while (v); while (k) tail[n++] = d[--k]; } tail[n++] = '\n'; }
     a = "mhz="; while (*a) tail[n++] = *a++;
     { char d[8]; unsigned k = 0, v = s_MHz; do { d[k++] = (char) ('0' + v % 10); v /= 10; } while (v); while (k) tail[n++] = d[--k]; }
     tail[n++] = '\n';
@@ -186,10 +175,6 @@ const char *cfg_name (void)
     return s_Name;
 }
 
-unsigned cfg_ram_mb (void)
-{
-    return s_RamMB;
-}
 
 unsigned cfg_mhz (void)
 {

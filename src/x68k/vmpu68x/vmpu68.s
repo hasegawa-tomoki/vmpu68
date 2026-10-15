@@ -464,7 +464,6 @@ SET_SPEED       equ     $F0
 SET_WB          equ     $F2
 SET_JIT         equ     $F4
 SET_SB          equ     $F6             ; 起動画面 0/1
-SET_RAM         equ     $F8             ; メイン RAM の固定値(MB、0 = 自動)
 SET_NAME        equ     $FA             ; 1 を書くと $C0 の文字列をホスト名として保存
 SET_SMI         equ     $FC             ; SMI 転送 0/1(読みで 2 = この基板では使えない = V1.0)
 NAMEBUF         equ     $C0             ; ホスト名(32 バイト、NUL 終端。基板が現在の名前を置き、-n はここへ書く)
@@ -505,7 +504,7 @@ build_settings:
                 lea     msg_on(pc),a0
 .jtxt:          bra     puts
                 ifd     XMODE
-; build_settings2: 2 行目 "HOST: ...   BOOT SCREEN: ...   RAM SIZE: ..." を a2 へ。a6 = 情報ポート。
+; build_settings2: 2 行目 "HOST: ...   BOOT SCREEN: ..." を a2 へ。a6 = 情報ポート。(RAM SIZE は 2.0 で廃止: 容量は常に自動測定)
 build_settings2:
                 lea     msg_host(pc),a0
                 bsr     puts
@@ -522,21 +521,9 @@ build_settings2:
                 beq     .btxt
                 lea     msg_on(pc),a0
 .btxt:          bsr     puts
-                lea     msg_ramsz(pc),a0
-                bsr     puts
-                move.w  SET_RAM(a6),d0
-                tst.w   d0
-                beq     .auto
-                bsr     putdec
-                lea     msg_mbsp(pc),a0
-                bra     puts
-.auto:          lea     msg_auto(pc),a0
-                bra     puts
+                rts
 msg_host:       dc.b    'HOST: ',0
 msg_bootscr:    dc.b    '   BOOT SCREEN: ',0
-msg_ramsz:      dc.b    '   RAM SIZE: ',0
-msg_mbsp:       dc.b    ' MB',0
-msg_auto:       dc.b    'auto',0
                 even
                 endc
 msg_smi:        dc.b    'SMI: ',0
@@ -1197,8 +1184,6 @@ xstart:
                 beq     .opt_j
                 cmp.b   #'i',d0
                 beq     .opt_i
-                cmp.b   #'m',d0
-                beq     .opt_m
                 cmp.b   #'n',d0
                 beq     .opt_n
                 cmp.b   #'t',d0
@@ -1230,12 +1215,6 @@ xstart:
                 cmp.w   #1,d2
                 bhi     .parse
                 move.w  d2,SET_SB(a6)
-                moveq   #1,d6
-                bra     .parse
-.opt_m:         bsr     getnum          ; -m<MB>: メイン RAM の固定値、-m0 で自動検出(次の起動から)
-                cmp.w   #12,d2
-                bhi     .parse
-                move.w  d2,SET_RAM(a6)
                 moveq   #1,d6
                 bra     .parse
 .opt_t:         bsr     getnum          ; -t1|-t0: SMI 転送(V2.0 以降の基板。V1.0 では無視される)
@@ -1543,10 +1522,10 @@ getnum:         moveq   #0,d2
                 bra     .g
 .gend:          rts
 
-msg_usage:      dc.b    13,10,13,10,'usage: VMPU68 [-s10|-s16|-s24|-s0] [-w1|-w0] [-j1|-j0] [-i1|-i0] [-m<MB>|-m0]',13,10
+msg_usage:      dc.b    13,10,13,10,'usage: VMPU68 [-s10|-s16|-s24|-s0] [-w1|-w0] [-j1|-j0] [-i1|-i0]',13,10
                 dc.b    '              [-n<name>] [-t1|-t0] [-d] [-h]',13,10
                 dc.b    '  -s: speed   -w: cache 1=copyback 0=write-through   -j: JIT   -i: boot screen',13,10
-                dc.b    '  -m: RAM size (0=auto, next boot)   -n: host name (up to the next " -")   -t: SMI (V2.0+)',13,10
+                dc.b    '  -n: host name (up to the next " -")   -t: SMI (V2.0+)',13,10
                 dc.b    '  -d: drive list (unit, driver, SCSI ID)   -h: this help',13,10,13,10,0
                 even
 namebuf:        ds.b    32              ; ワード転送するので偶数番地に

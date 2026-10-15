@@ -499,7 +499,6 @@ static void info_update (void)
     put16 (rec + 0xF2, emu68k_wb_enabled () ? 1 : 0);
     put16 (rec + 0xF4, jit_enabled () ? 1 : 0);
     put16 (rec + 0xF6, cfg_sramboot () ? 1 : 0);
-    put16 (rec + 0xF8, cfg_ram_mb ());
     put16 (rec + 0xFC, vmpu68_board_id () == 2 ? (hw_smi () ? 1 : 0) : 2);   // SMI transport: 0/1, 2 = not on this board (1.x)
     emu68k_info_set (rec, sizeof rec);
 }
@@ -3911,8 +3910,8 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
     hw_bus_read (0x000000, 1, &m3);
     hw_clear_fault ();
     m_Timer.MsDelay (bPowerOn ? 200 : 20);     // settle: supplies at power-on, peripherals after a button reset
-    // main RAM size: vmpu68.cfg "ram=" or the bus probe; a change remaps the
-    // shadow (the resync below then reads the whole of it)
+    // main RAM size: the bus probe (the fixed "ram=" setting was dropped in
+    // 2.0); a change remaps the shadow (the resync below then reads the whole of it)
     // core 2.1 PSRAM: probe the onboard RAM with the window off, then map the
     // PSRAM above it up to 12 MB (the 68000's main RAM limit) and serve
     // other masters there as a bus slave (DMA into the extension).
@@ -3927,16 +3926,16 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
     }
     else
         strncpy (s_psram_scan, cfg_psram () ? "skipped (onboard RAM 12 MB or not readable)" : "off by cfg psram=0", sizeof s_psram_scan - 1);
-    uint32_t ram = cfg_ram_mb () ? cfg_ram_mb () << 20 : (s_psram_on ? 0xC00000 : onboard);
+    uint32_t ram = s_psram_on ? 0xC00000 : onboard;
     boolean bRamChanged = FALSE;
     if (ram && ram != emu68k_ram_size ())
     {
         emu68k_set_ram_size (ram);
         bRamChanged = TRUE;
     }
-    CLogger::Get ()->Write (FromKernel, LogNotice, "main RAM %u MB (%s)%s%s", emu68k_ram_size () >> 20,
-                    cfg_ram_mb () ? "vmpu68.cfg" : ram ? "probed" : "probe found nothing, kept",
-                    s_psram_on ? " - onboard " : "", bRamChanged ? " - shadow remapped" : "");
+    CLogger::Get ()->Write (FromKernel, LogNotice, "main RAM %u MB (%s, onboard %u MB%s)%s", emu68k_ram_size () >> 20,
+                    ram ? "probed" : "probe found nothing, kept", onboard >> 20,
+                    s_psram_on ? " + PSRAM" : "", bRamChanged ? " - shadow remapped" : "");
     if (s_psram_on)
         CLogger::Get ()->Write (FromKernel, LogNotice, "PSRAM window: %u MB-%u MB (onboard RAM %u MB, scan passed)", onboard >> 20, 12u, onboard >> 20);
     else if (cfg_psram () && onboard && onboard < 0xC00000)
@@ -4207,7 +4206,6 @@ TShutdownMode CKernel::Run (void)
                 else if (off == 0xF2) vmpu68_apply_settings (-1, val ? 1 : 0, -1, TRUE);
                 else if (off == 0xF4) vmpu68_apply_settings (-1, -1, val ? 1 : 0, TRUE);
                 else if (off == 0xF6) vmpu68_sramboot_set (val ? 1 : 0, TRUE);
-                else if (off == 0xF8) { cfg_set_ram (val); cfg_save (); CLogger::Get ()->Write (FromKernel, LogNotice, "cfg: ram=%u (VMPU68.X, applies at the next boot)", cfg_ram_mb ()); }
                 else if (off == 0xFA) { cfg_set_name (emu68k_info_name ()); cfg_save (); CLogger::Get ()->Write (FromKernel, LogNotice, "cfg: name=\"%s\" (VMPU68.X)", cfg_name ()); }
                 else if (off == 0xFC) vmpu68_smi_set (val ? 1 : 0, TRUE);   // SMI transport (VMPU68.X -t)
             }

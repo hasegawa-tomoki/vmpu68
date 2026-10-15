@@ -15,7 +15,6 @@
 
 void cfg_load (void);                   // (re)read the file; missing file = defaults
 const char *cfg_name (void);            // "" when not configured
-unsigned cfg_ram_mb (void);             // 0 = auto (probe)
 unsigned cfg_mhz (void);                // 0 = unlimited
 unsigned cfg_wb (void);                 // main RAM write-back (1, default) or write-through (0)
 unsigned cfg_jit (void);                // jit=<0|1> 68000->AArch64 translation (0, default)
@@ -29,7 +28,6 @@ unsigned cfg_board (void);              // board=<1|2> GPIO layout; 0 = auto (pr
 void cfg_set_board (unsigned id);       // 0 = auto; persisted by cfg_save()
 void cfg_set (unsigned mhz, unsigned wb, unsigned jit);   // change the runtime settings (in memory)
 void cfg_set_name (const char *v);      // display name (31 bytes max; persisted by cfg_save())
-void cfg_set_ram (unsigned mb);         // ram=<MB> fixed main RAM size, 0 = probe; takes effect at the next boot
 int  cfg_save (void);                   // rewrite SD:/vmpu68.cfg with the known keys; 0 = ok
 // vscsi<id>=<path>[,ro]: virtual SCSI image mounted at boot on ID 0-6 (SD root relative, e.g. /vscsi/a.hds)
 unsigned cfg_psram (void);              // psram=<0|1>: use the core 2.1 PSRAM as main RAM above the onboard RAM (default 1)
