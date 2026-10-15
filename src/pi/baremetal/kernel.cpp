@@ -464,6 +464,7 @@ const cfg_bus_class *vmpu68_bus_class (void);   // defined below
 static unsigned s_equiv_mhz10;                 // 68000-equivalent MHz x10 over the last second
 static void put16 (u8 *p, unsigned v) { p[0] = (u8) (v >> 8); p[1] = (u8) v; }
 static unsigned s_onboard_mb;                      // probed onboard main RAM (MB)
+static uint32_t s_psram_top;                       // end of the PSRAM window when it is on (bytes)
 static void info_update (void)
 {
     static u64 last_cyc; static unsigned last_t;
@@ -505,6 +506,8 @@ static void info_update (void)
     emu68k_info_set (rec, sizeof rec);
 }
 unsigned vmpu68_equiv_mhz10 (void) { return s_equiv_mhz10; }
+unsigned vmpu68_onboard_mb (void) { return s_onboard_mb; }
+unsigned vmpu68_psram_mb (void) { return (s_psram_on && s_psram_top > (s_onboard_mb << 20)) ? (s_psram_top >> 20) - s_onboard_mb : 0; }   // extension in use (MB)
 unsigned vmpu68_mhz_limit (void) { return s_emu_mhz; }
 
 // X68030-style boot screen: the IPL's SRAM boot ($ED0018 = $B000) calls the
@@ -587,7 +590,7 @@ int vmpu68_sramboot_set (int on, boolean save)
 const char *vmpu68_hw_rev (void)
 {
     if (cfg_hw ()[0]) return cfg_hw ();
-    return vmpu68_board_id () == 1 ? "1.0" : vmpu68_psram_on () ? "2.1" : "2.0";   // 2.x: a working PSRAM window tells 2.1 from 2.0 (the 2.0.1 schematic was never made); hw=2.1 in vmpu68.cfg
+    return vmpu68_board_id () == 1 ? "1.0" : (vmpu68_psram_on () || hw_psram_present ()) ? "2.1" : "2.0";   // 2.x: PSRAM chips (the FPGA's self test, or a working window) tell 2.1 from 2.0 (the 2.0.1 schematic was never made); hw=2.1 in vmpu68.cfg
 }
 
 // Runtime settings (Web UI /api/config, VMPU68.X through the information
@@ -3703,10 +3706,10 @@ static uint32_t probe_main_ram (void)
 // back after all three were written so an echo of the data latch or a
 // non-storing address fails too.  The words are put back.  Window off on
 // failure.  Runs before the IPL, on the free bus; ~20 bus cycles.
-static boolean probe_psram_window (uint32_t base, char *pWhy, unsigned nWhy)
+static boolean probe_psram_window (uint32_t base, uint32_t top_want, char *pWhy, unsigned nWhy)
 {
-    hw_psram_cfg (base >> 16, 0xC0, 1, 1, 0);
-    for (uint32_t top = base + 0x100000; top <= 0xC00000; top += 0x100000)
+    hw_psram_cfg (base >> 16, top_want >> 16, 1, 1, 0);
+    for (uint32_t top = base + 0x100000; top <= top_want; top += 0x100000)
     {
         uint16_t v = 0;
         hw_clear_fault ();
@@ -3719,7 +3722,7 @@ static boolean probe_psram_window (uint32_t base, char *pWhy, unsigned nWhy)
             return FALSE;
         }
     }
-    const uint32_t addr[3] = { base, (base + 0xC00000) / 2 & ~1u, 0xC00000 - 2 };
+    const uint32_t addr[3] = { base, (base + top_want) / 2 & ~1u, top_want - 2 };
     const uint16_t pat[2] = { 0x5A3C, 0xA5C3 };
     uint16_t save[3];
     boolean ok = TRUE;
@@ -3975,23 +3978,27 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
     uint32_t onboard = probe_main_ram ();
     s_psram_on = FALSE;
     char why[64] = "";
-    if (cfg_psram () && onboard && onboard < 0xC00000)
+    // the window ends at the onboard RAM plus the extension wanted (cfg psram=), 12 MB at most
+    uint32_t top_want = onboard + (cfg_psram_ext_mb () << 20);
+    if (top_want > 0xC00000) top_want = 0xC00000;
+    if (cfg_psram () && onboard && onboard < top_want)
     {
-        s_psram_on = probe_psram_window (onboard, why, sizeof why);   // scanned, never taken from the diagnostics bit alone
+        s_psram_on = probe_psram_window (onboard, top_want, why, sizeof why);   // scanned, never taken from the diagnostics bit alone
         strncpy (s_psram_scan, s_psram_on ? "passed" : why, sizeof s_psram_scan - 1); s_psram_scan[sizeof s_psram_scan - 1] = 0;
+        if (s_psram_on) s_psram_top = top_want;
     }
     else if (!onboard && pw_en)
     {
         // the probe read nothing (the machine is not taking bus cycles yet):
         // the RAM size is kept below, so keep the window that backs it too
         hw_psram_cfg (pw_base, pw_top, pw_en, pw_slave, pw_passive);
-        s_psram_on = TRUE;
+        s_psram_on = TRUE; s_psram_top = (uint32_t) pw_top << 16;
         strncpy (s_psram_scan, "kept (onboard RAM not readable at this reset)", sizeof s_psram_scan - 1);
     }
     else
         strncpy (s_psram_scan, cfg_psram () ? "skipped (onboard RAM 12 MB or not readable)" : "off by cfg psram=0", sizeof s_psram_scan - 1);
     if (onboard) s_onboard_mb = onboard >> 20;
-    uint32_t ram = s_psram_on ? 0xC00000 : onboard;
+    uint32_t ram = s_psram_on ? s_psram_top : onboard;
     boolean bRamChanged = FALSE;
     if (ram && ram != emu68k_ram_size ())
     {
@@ -4002,8 +4009,8 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
                     ram ? "probed" : "probe found nothing, kept", onboard >> 20,
                     s_psram_on ? " + PSRAM" : "", bRamChanged ? " - shadow remapped" : "");
     if (s_psram_on)
-        CLogger::Get ()->Write (FromKernel, LogNotice, "PSRAM window: %u MB-%u MB (onboard RAM %u MB, scan passed)", onboard >> 20, 12u, onboard >> 20);
-    else if (cfg_psram () && onboard && onboard < 0xC00000)
+        CLogger::Get ()->Write (FromKernel, LogNotice, "PSRAM window: %u MB-%u MB (onboard RAM %u MB, scan passed)", onboard >> 20, s_psram_top >> 20, onboard >> 20);
+    else if (cfg_psram () && onboard && onboard < top_want)
         CLogger::Get ()->Write (FromKernel, LogNotice, "PSRAM window: off (scan failed: %s; diagnostics bit %u)", why, hw_psram_present () ? 1u : 0u);
     s_bus_cls = cfg_bus_select (s_bus_mhz10);
     apply_smi_cfg ();                          // SMI strobe timing follows the clock class (10 vs 16 MHz)

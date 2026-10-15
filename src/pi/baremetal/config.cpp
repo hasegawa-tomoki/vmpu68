@@ -5,7 +5,7 @@
 
 static char s_Name[CFG_NAME_MAX] = "";
 static char s_VScsi[7][128]; static int s_VScsiRO[7];
-static unsigned s_PSRAM = 1;            // psram=<0|1>: core 2.1 PSRAM window (main RAM up to 12 MB)
+static unsigned s_PSRAM = 1;            // psram=<n>: core 2.1 PSRAM as main RAM above the onboard RAM: 0 = off, 1 = as much as fits (12 MB total), n >= 2 = n MB
 static unsigned s_MHz;                  // mhz=<n>, 0 = unlimited
 static unsigned s_WB = 1;               // wb=<0|1>, default write-back
 static unsigned s_JIT = 1;              // jit=<0|1>, default on (1.1.0; was off)
@@ -48,7 +48,11 @@ void cfg_load (void)
         if (strncmp (p, "name=", 5) == 0)
             set_name (p + 5);
         else if (strncmp (p, "psram=", 6) == 0)
-            s_PSRAM = p[6] == '0' ? 0 : 1;
+        {
+            unsigned n = 0;
+            for (const char *q = p + 6; *q >= '0' && *q <= '9'; q++) n = n * 10 + (*q - '0');
+            s_PSRAM = n <= 12 ? n : 1;
+        }
         else if (strncmp (p, "vscsi", 5) == 0 && p[5] >= '0' && p[5] <= '6' && p[6] == '=')
         {
             unsigned id = (unsigned) (p[5] - '0'); char *v = p + 7; unsigned n = 0;
@@ -112,7 +116,8 @@ void cfg_set_board (unsigned id) { s_Board = (id == 1 || id == 2) ? id : 0; }
 void cfg_set (unsigned mhz, unsigned wb, unsigned jit) { s_MHz = mhz <= 1000 ? mhz : 0; s_WB = wb ? 1 : 0; s_JIT = jit ? 1 : 0; }
 void cfg_set_name (const char *v) { set_name (v); }
 unsigned cfg_psram (void) { return s_PSRAM; }
-void cfg_set_psram (unsigned on) { s_PSRAM = on ? 1 : 0; }
+unsigned cfg_psram_ext_mb (void) { return s_PSRAM == 1 ? 12 : s_PSRAM; }   // MB of extension wanted (12 = everything up to the 12 MB limit)
+void cfg_set_psram (unsigned n) { s_PSRAM = n <= 12 ? n : 1; }
 const char *cfg_vscsi (unsigned id, int *ro) { if (id > 6) return ""; if (ro) *ro = s_VScsiRO[id]; return s_VScsi[id]; }
 void cfg_set_vscsi (unsigned id, const char *path, int ro) { if (id > 6) return; strncpy (s_VScsi[id], path ? path : "", sizeof s_VScsi[id] - 1); s_VScsi[id][sizeof s_VScsi[id] - 1] = 0; s_VScsiRO[id] = ro ? 1 : 0; }
 
@@ -156,7 +161,7 @@ int cfg_save (void)
     if (s_Board) { a = "board="; while (*a) tail[n++] = *a++; tail[n++] = (char) ('0' + s_Board); tail[n++] = '\n'; }
     if (!s_SMI)  { a = "smi=0\n"; while (*a) tail[n++] = *a++; }
     ok = ok && f_write (&f, tail, n, &bw) == FR_OK;
-    if (!s_PSRAM) { a = "psram=0\n"; while (*a) tail[n++] = *a++; }
+    if (s_PSRAM != 1) { a = "psram="; while (*a) tail[n++] = *a++; { char d[8]; unsigned k = 0, v = s_PSRAM; do { d[k++] = (char) ('0' + v % 10); v /= 10; } while (v); while (k) tail[n++] = d[--k]; } tail[n++] = '\n'; }
     for (unsigned id = 0; id < 7; id++)
     {
         if (!s_VScsi[id][0]) continue;

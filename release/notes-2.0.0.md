@@ -6,11 +6,12 @@ VMPU68 2.0.0 — PSRAM拡張メモリ対応 (Raspberry Pi 4 カーネル 2.0.0 /
   - 本体のメインRAMの上に、合計12MBまでをPSRAMで埋めます(内蔵2MBなら$200000〜$BFFFFFの10MB)。起動時に自動で検出し、SRAMのメモリ容量も更新します。
   - DMAC(内蔵SCSI、FDD、ADPCM)からも読み書きできます(FPGAがバススレーブとして応答します)。
   - 使うにはcore 2.1基板のQ4のドレインを本体のEXDTACK(IC34 pin 11側、R24のリード)へ配線する必要があります。配線がないときは拡張を無効にして起動します。
-  - vmpu68.cfgに`psram=`を追加しました(`1`=使う(既定)、`0`=使わない)。Web UIの状態と`/api/status`の`psram`に表示します。
+  - Web UIのMPU設定に「追加メモリ」を追加しました(2MB + [なし/2/4/…/10]MB、V2.1基板のみ表示、変更は次のリセットから有効)。vmpu68.cfgでは`psram=`(`0`=使わない、`1`=12MBまで全部(既定)、`2`〜`10`=そのMB数)。`/api/status`に`psram`、`psram_present`、`onboard_mb`、`psram_mb`、`psram_cfg`を追加しました。
 
 ## 変更
 
 - メインRAMの容量の設定を廃止しました(vmpu68.cfgの`ram=`、VMPU68.Xの`-m`とRAM SIZE表示)。容量は常に起動時に測定します。古いvmpu68.cfgの`ram=`は無視され、次の保存で消えます。
+- SMI転送の説明文を改めました(SMIを使うとメモリアクセスが少し速くなります: 連続読み−8%、ブロック読み−15%、書込み−27%)。
 - VMPU68.Xと起動画面の表示を整理しました。MPU行、vCLOCK/BUS CLOCK行、RAM(内蔵+PSRAMの内訳)/CACHE行、SPEED/SMI/JIT行の4行にし、HOST/BOOT SCREEN/RAM SIZEの表示をやめました。
 
 ## 添付ファイル
