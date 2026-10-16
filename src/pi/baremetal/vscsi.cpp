@@ -443,12 +443,13 @@ void vscsi_stats (CString &Out)
 {
     emu68k_vscsi_stats_t s; emu68k_vscsi_stats (&s);
     u32 hook, oldv, kept, resets; unsigned mask = emu68k_vscsi_hook_info (&hook, &oldv, &kept, &resets);
+    u32 root, depth, loops; emu68k_vscsi_chain_info (&root, &depth, &loops);
     u64 hz = vmpu68_tick_hz (); if (!hz) hz = 1;
     Out.Format ("vscsi: port %u commands (overrun %u, too long %u, state %u), worker %u, io reads %u writes %u failed %u (%llu ms on the card, %u direct), "
                 "last busy %u us commit %u us, avg busy %u us commit %u us, chunks fast %u slow %u\r\n"
-                "       hook %06X old vector %06X kept %u resets %u mask %02X\r\n",
+                "       hook %06X old vector %06X kept %u resets %u mask %02X, ROM _SCSIDRV %06X, chained calls out %u, nested chains served ROM %u\r\n",
                 s.count, s.overrun, s.toolong, s.state, s_cmds, s_io_reads, s_io_writes, s_io_fail, (unsigned long long) (s_io_ticks * 1000 / hz), s_io_direct,
-                s.last_busy_us, s.last_commit_us, s.avg_busy_us, s.avg_commit_us, s.fast, s.slow, hook, oldv, kept, resets, mask);
+                s.last_busy_us, s.last_commit_us, s.avg_busy_us, s.avg_commit_us, s.fast, s.slow, hook, oldv, kept, resets, mask, root, depth, loops);
     { u32 tr[64]; unsigned n = emu68k_vscsi_trace (tr, 64); CString L ("       passed on (d1:d4): ");
       for (unsigned i = 0; i < n; i++) { CString e; e.Format ("%02X:%X=%03X ", tr[i] >> 16, tr[i] & 0xF, (tr[i] >> 4) & 0xFFF); L.Append (e); }   // subfunction:ID=result (low 12 bits of d0, FFF = -1)
       L.Append ("\r\n"); Out.Append (L); }

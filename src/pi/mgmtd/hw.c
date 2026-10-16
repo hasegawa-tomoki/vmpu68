@@ -268,7 +268,7 @@ void hw_psram_get(unsigned *base_blk, unsigned *top_blk, int *en, int *slave, in
 }
 int hw_psram_present(void)
 {
-    if (mock) return 0;
+    if (mock || vmpu68_board_id() != 2) return 0;   /* core 1.x has no PSRAM pins: the self test can pass on floating lines */
     int r;
     HWLOCK(); r = vmpu68_psram_present(); HWUNLOCK();
     return r;

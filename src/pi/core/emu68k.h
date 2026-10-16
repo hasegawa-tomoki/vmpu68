@@ -165,6 +165,7 @@ void emu68k_vscsi_stats(emu68k_vscsi_stats_t *s);
 unsigned emu68k_vscsi_trace(uint32_t *out, unsigned max);   /* chained IOCS calls seen by the hook: d1<<16 | d4 */
 void emu68k_vscsi_set_mask(unsigned mask);          /* IDs the Pi serves (bit n = ID n); the X68000 handler reads it at +$34 */
 unsigned emu68k_vscsi_hook_info(uint32_t *hook, uint32_t *oldv, uint32_t *kept, uint32_t *resets);   /* returns the mask */
+void     emu68k_vscsi_chain_info(uint32_t *root, uint32_t *depth, uint32_t *loops);   /* ROM _SCSIDRV, chained calls in progress, nested chains served the ROM */
 /* "who is where" labels for VMPU68.X -d: index 0-7 = SCSI ID, 8-11 = FDD unit; core 0 fills them when requested */
 int  emu68k_vscsi_label_requested(void);
 void emu68k_vscsi_set_label(unsigned i, const char *s);     /* up to 31 chars */

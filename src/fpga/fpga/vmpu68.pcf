@@ -1,4 +1,4 @@
-# vmpu68-21.pcf — core 1.x/2.0.1 pins (unchanged) + core 2.1 PSRAM and DTACK driver (schematic-core-2.1 4434f3f70d13d1a8)
+# vmpu68-21.pcf — core 1.x/2.0 pins (unchanged) + core 2.1 PSRAM and DTACK driver (schematic-core-2.1 4434f3f70d13d1a8)
 # pin 129 is reserved as the top PLL output pad (SB_PLL40_CORE) — do not assign
 set_io clk16 93
 set_io la[1] 88

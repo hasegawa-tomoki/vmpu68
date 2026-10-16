@@ -500,7 +500,7 @@ SET_JIT         equ     $F4
 SET_SB          equ     $F6             ; 起動画面 0/1
 SET_NAME        equ     $FA             ; 1 を書くと $C0 の文字列をホスト名として保存
 SET_SMI         equ     $FC             ; SMI 転送 0/1(読みで 2 = この基板では使えない = V1.0)
-INFO_ONBOARD    equ     $FE             ; 内蔵 RAM の容量(MB、読みのみ。2.0 から。合計は +12)
+INFO_ONBOARD    equ     $FE             ; 内蔵 RAM の容量(MB、読みのみ。1.4.0 から。合計は +12)
 NAMEBUF         equ     $C0             ; ホスト名(32 バイト、NUL 終端。基板が現在の名前を置き、-n はここへ書く)
 build_settings:
                 lea     msg_speed(pc),a0

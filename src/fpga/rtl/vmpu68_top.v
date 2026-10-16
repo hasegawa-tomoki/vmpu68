@@ -56,7 +56,7 @@ module vmpu68_top #(parameter SNOOP_AW = 10) (
     output wire        led_r,
     output wire        led_g,
     output wire        led_b,
-    // core 2.1 pins (unconnected on 1.x/2.0/2.0.1): the DTACK driver Q4 (EXDTACK) must be held
+    // core 2.1 pins (unconnected on 1.x/2.0): the DTACK driver Q4 (EXDTACK) must be held
     // OFF and the PSRAM chips deselected.  Left undriven, Q4's base floats and the bus DTACK
     // comes early at random - main RAM writes lost 0.3-0.7% of the words on a 2.1 board with
     // the EXDTACK wire in place, varying with time/temperature (docs 56.8, 56.10)

@@ -480,7 +480,15 @@ uint32_t emu68k_info_wlog(uint32_t back, uint32_t *entry)
  * $F5 ($7D4) that installs something else (the disk-resident SHARP driver
  * brings its own SCSI IOCS) is undone at the next TRAP #15: the new value
  * becomes the chained vector and the hook goes back in, so the Pi's IDs stay
- * visible.  Between the write and the call $7D4 reads back as written. */
+ * visible.  Between the write and the call $7D4 reads back as written.
+ * Chain loop (2026-10-18): a disk-resident driver that installs itself while
+ * the hook is at $7D4 saves the hook as its own continuation (SHARP's "SCSI
+ * DISK DRIVER 1.04t" patch, loaded by the IPL from a FORMAT.X disk).  Once the
+ * keeper puts the hook back in front, hook -> driver -> hook -> ... never ends
+ * and the stack runs away.  So the kernel counts the chained calls in progress
+ * (+$38 on entry, +$44 on return) and, when the hook is entered again while a
+ * chained call is still out (depth >= 2), serves the ROM _SCSIDRV at +$30
+ * instead of the driver: the nested call ends in ROM and the chain unwinds. */
 static uint32_t watch_addr, watch_end, watch_addr2, watch_end2;   /* defined below (watch ranges) */
 static inline int watch_hit(uint32_t a);
 static void vs_put_block(uint32_t a, const uint8_t *src, uint32_t n);
@@ -499,6 +507,8 @@ static unsigned vs_status; static uint32_t vs_resid; static int vs_err;
 static uint32_t vs_count, vs_overrun, vs_toolong, vs_fast, vs_slow;   /* block chunks by path */
 static uint32_t vs_hook_addr, vs_old_vec, vs_mask, vs_keeper_n, vs_reset_n;
 static uint32_t vs_old_prev;        /* +$30 guard: a write that would make the old vector the hook itself is undone */
+static uint32_t vs_root_vec;        /* the ROM _SCSIDRV ($FC0440 on an XVI): the last value seen in $7D4 that lies in ROM */
+static uint32_t vs_depth, vs_loop_n;  /* chained calls in progress (+$38 entry / +$44 return) and nested chains served the ROM (chain loop, below) */
 static uint16_t vs_last_id;         /* +$3C: ID of the last command (VMPU68.X -d probes a drive and reads this) */
 static uint16_t vs_cmd_cnt[8], vs_chain_cnt[8];   /* +$68..: chained (real bus) calls per ID, +$78..: virtual commands per ID */
 /* +$40 label request/state, +$42 index, +$48..+$67 the label: "who is at SCSI ID 0-7 / FDD unit 0-3" from the
@@ -603,6 +613,12 @@ static void vs_commit(void)                     /* emulator core: the worker fin
     vs_sum_commit += vs_t_commit - t0;
     __atomic_store_n(&vs_state, VS_DONE, __ATOMIC_RELEASE);
 }
+/* where a chained call goes: the previous vector, or the ROM _SCSIDRV when the hook was
+ * re-entered from inside a chained call (a driver that chains back to the hook) */
+static inline uint32_t vs_chain_target(void)
+{
+    return (vs_depth >= 2 && vs_root_vec) ? vs_root_vec : vs_old_vec;
+}
 static uint16_t vs_read16(uint32_t a)
 {
     unsigned o = a & 0xFE;
@@ -631,8 +647,8 @@ static uint16_t vs_read16(uint32_t a)
     case 0x2A: return (uint16_t)vs_count;
     case 0x2C: return (uint16_t)(vs_hook_addr >> 16);
     case 0x2E: return (uint16_t)vs_hook_addr;
-    case 0x30: return (uint16_t)(vs_old_vec >> 16);
-    case 0x32: return (uint16_t)vs_old_vec;
+    case 0x30: return (uint16_t)(vs_chain_target() >> 16);
+    case 0x32: return (uint16_t)vs_chain_target();
     case 0x34: return (uint16_t)vs_mask;
     case 0x3C: return vs_last_id;
     case 0x3E: return (uint16_t)vs_trace_n;        /* chained (real bus) calls so far */
@@ -642,6 +658,11 @@ static uint16_t vs_read16(uint32_t a)
         if (o < 0x18) return (uint16_t)(((unsigned)vs_regs[o] << 8) | vs_regs[o + 1]);
         return 0;
     }
+}
+/* a vector that lies in ROM (and is not the IPL's "unset" marker, vector number in the top byte) is the ROM _SCSIDRV */
+static inline void vs_note_root(uint32_t v)
+{
+    if ((v >> 24) == 0 && v >= 0xFC0000u && v < 0x1000000u) vs_root_vec = v;
 }
 static void vs_write16(uint32_t a, uint16_t v, int byte)
 {
@@ -658,11 +679,16 @@ static void vs_write16(uint32_t a, uint16_t v, int byte)
     case 0x30: vs_old_prev = vs_old_vec; vs_old_vec = (vs_old_vec & 0x0000FFFFu) | ((uint32_t)v << 16); break;
     case 0x32: vs_old_vec = (vs_old_vec & 0xFFFF0000u) | v;
                if (vs_hook_addr && vs_old_vec == vs_hook_addr) vs_old_vec = vs_old_prev;   /* chaining to ourselves would loop forever */
+               vs_note_root(vs_old_vec);
                break;
-    case 0x36: vs_reset_n++; break;
-    case 0x38: vs_trace[vs_trace_n & 63] = ((uint32_t)v << 16) | vs_trace_tag; vs_trace_n++; break;   /* chained call: d1 (written last) */
+    case 0x36: vs_reset_n++; vs_depth = 0; break;
+    case 0x38: vs_trace[vs_trace_n & 63] = ((uint32_t)v << 16) | vs_trace_tag; vs_trace_n++;         /* chained call: d1 (written last) */
+               if (++vs_depth >= 2 && vs_root_vec) vs_loop_n++;                                     /* re-entered from a chained call: +$30 now serves the ROM */
+               break;
     case 0x3A: vs_trace_tag = v; vs_chain_cnt[v & 7]++; break;                                       /* ... d4 low word (written first) */
-    case 0x44: if (vs_trace_n) vs_trace[(vs_trace_n - 1) & 63] |= ((uint32_t)v & 0xFFF) << 4; break;   /* chained call came back: d0 low 12 bits */
+    case 0x44: if (vs_trace_n) vs_trace[(vs_trace_n - 1) & 63] |= ((uint32_t)v & 0xFFF) << 4;        /* chained call came back: d0 low 12 bits */
+               if (vs_depth) vs_depth--;
+               break;
     case 0x40: if (vs_label_state != 1) vs_label_state = v ? 1 : 0; break;   /* 1: please refresh the labels */
     case 0x42: vs_label_idx = v % VS_LABELS; break;
     default: break;
@@ -685,6 +711,7 @@ static void vs_keeper_check(void)
     uint32_t v = ((uint32_t)shadow[0x7D4] << 24) | ((uint32_t)shadow[0x7D5] << 16) | ((uint32_t)shadow[0x7D6] << 8) | shadow[0x7D7];
     if (v == vs_hook_addr || v == 0) return;
     vs_old_vec = v;
+    vs_note_root(v);
     vs_keeper_n++;
     vs_in_keeper = 1;
     m68k_write_memory_16(0x7D4, vs_hook_addr >> 16);
@@ -705,6 +732,10 @@ unsigned emu68k_vscsi_trace(uint32_t *out, unsigned max)   /* newest last; retur
     unsigned n = vs_trace_n < 64 ? vs_trace_n : 64; if (n > max) n = max;
     for (unsigned i = 0; i < n; i++) out[i] = vs_trace[(vs_trace_n - n + i) & 63];
     return n;
+}
+void emu68k_vscsi_chain_info(uint32_t *root, uint32_t *depth, uint32_t *loops)
+{
+    if (root) *root = vs_root_vec; if (depth) *depth = vs_depth; if (loops) *loops = vs_loop_n;
 }
 unsigned emu68k_vscsi_hook_info(uint32_t *hook, uint32_t *oldv, uint32_t *kept, uint32_t *resets)
 {
@@ -742,7 +773,7 @@ static void vs_reset(void)
     vs_vec_pending = 0;
     __atomic_store_n(&vs_state, VS_IDLE, __ATOMIC_RELEASE);
     memset(vs_regs, 0, sizeof vs_regs);
-    vs_hook_addr = 0; vs_old_vec = 0;
+    vs_hook_addr = 0; vs_old_vec = 0; vs_root_vec = 0; vs_depth = 0;
 }
 
 static void rom_fill(uint32_t page)

@@ -60,7 +60,7 @@ vhd68.cfg / vfd68.cfg と同じ `key=value` 形式(release/config/vmpu68.cfg.sam
     name=X68000 XVI    # 表示名(Web UI ヘッダ・/api/status・ビーコン)。未設定なら "vmpu68"
     mhz=0 / wb=1 / jit=0   # 動作設定(速度上限・メイン RAM ライトバック・JIT)。Web UI / VMPU68.X / コンソールで変えると書き換えられる
     sramboot=0             # 1 = 起動画面(X68030 風の MPU/RAM/CLOCK 表示)。X68000 の SRAM に起動プログラムを書き込む(下記)
-    hw=2.1                 # 基板の版数を LAN の「近くの機器」に HW x.y として見せる(省略時は判別した 1.x → 1.0、2.x → 2.0.1。V2.1 は判別できないので hw=2.1 を書く)
+    hw=2.1                 # 基板の版数を LAN の「近くの機器」に HW x.y として見せる(省略時は判別結果: 1.x → 1.0、2.x は PSRAM の有無で 2.0 / 2.1。通常は不要)
 
 Wi-Fi は従来どおり SD:/wpa_supplicant.conf(country=JP・ssid・psk・proto=WPA2・key_mgmt=WPA-PSK。country が無いと日本のチャネルで見つからないことがある)。
 
@@ -130,7 +130,7 @@ Linux 版と同じ hw.c / vmpu68_io.c をそのままベアメタルでコンパ
 
 MBR + FAT32(64 MB)の `vmpu68-sd-<ver>.img.xz`(Raspberry Pi Imager の「カスタムイメージ」で焼ける)と、既存カードに
 上書きする人向けの `vmpu68-sd-<ver>.zip` を作る。中身: circle のブートファイル、config.txt、kernel8-rpi4.img、
-同じ版の `vmpu68.vpk`、vmpu68.cfg(sramboot=0、jit=0。1.x は sramboot=1 だった)、vmpu68.cfg.sample、wpa_supplicant.conf.example、Wi-Fi ファームウェア、README.txt。
+同じ版の `vmpu68.vpk`、vmpu68.cfg(sramboot=0、jit=1。1.x は sramboot=1、1.3.0 までは jit=0 だった)、vmpu68.cfg.sample、wpa_supplicant.conf.example、Wi-Fi ファームウェア、README.txt。
 Wi-Fi の資格情報と A/B ブートの残骸、fpga.sum は入れない。
 
 初回起動(SD:/vmpu68.vpk があって SD:/fpga.sum が無い = 焼いた直後)にカーネルは hw_init の前に:
@@ -257,12 +257,13 @@ X68000 の IPL は通常起動では画面に何も出さない。システム�
 OFF にすると $ED0100 の先頭を 0 にし、$ED0018 が $B000 のままなら保存してある元の値に戻す(他のソフトの SRAM プログラムが入っているときは触らず、
 ON の要求も断る)。RPi カーネルのブートストラップのたびに SRAM の内容を埋め込みと比べ、消えていたり古ければ書き直す(コンソール/ログ `sramboot:`)。
 
-SWITCH.X の BOOT 設定との両立(2.0.0): $ED0018 は SWITCH.X の BOOT 項目の保存先なので、ブートストラップは元の値をプログラムの
+SWITCH.X の BOOT 設定との両立(1.4.0): $ED0018 は SWITCH.X の BOOT 項目の保存先なので、ブートストラップは元の値をプログラムの
 +14 に保存してから $B000 にする。プログラムは表示のあと +14 の値を $ED0018 に書き戻し、STD($0000)ならそのまま IPL に戻り、
 それ以外(HD 優先、2HD、ROM)なら IPL ROM の初期スタック($FF0000)と入口($FF0004)を読んで IPL を最初からやり直す。二度目は
 $ED0018 が RAM でないのでプログラムは呼ばれず、IPL がその装置から起動する(情報ポート +$F8 への書込みでログに
 「sramboot: the program wrote boot device …」が出る)。Human68k が動いている間は $ED0018 が元の値なので SWITCH.X はそのまま使える。
-仮想 SCSI の _SCSIDRV フックは IPL がベクタを初期化し直しても Pi の見張り(emu68k.c の vector keeper)が先頭に戻す(書込み直後ではなく次の trap #15 がベクタを引くとき。その間 $7D4 は普通のメモリとして読み書きできるので、memtest68k のようにベクタ表を含めて試験するプログラムが誤ってエラーにしない)。
+仮想 SCSI の _SCSIDRV フックは起動画面プログラム(SRAM)の vs_install が入れるので、仮想 SCSI を使うには起動画面 ON が必要(1.4.0: Web UI はマウント時に ON を促し、マウント中は OFF にしない。cfg や LAN 経由のマウントで OFF のままなら仮想 SCSI タブと起動ログに警告)。フックは IPL がベクタを初期化し直しても Pi の見張り(emu68k.c の vector keeper)が先頭に戻す(書込み直後ではなく次の trap #15 がベクタを引くとき。その間 $7D4 は普通のメモリとして読み書きできるので、memtest68k のようにベクタ表を含めて試験するプログラムが誤ってエラーにしない)。
+ディスク常駐ドライバが自分の続きとしてフックを保存して連鎖する場合(FORMAT.X が HD の予約領域に置く SHARP の「SCSI DISK DRIVER 1.04t」のパッチなど。見張りがフックを先頭に戻すと フック → ドライバ → フック … と終わらず、スタックが暴走して起動しない。2026-10-18 に vhd68 の起動ディスクで発生)、カーネルは連鎖中の呼び出しを数え(ポート +$38 で入り、+$44 で戻る)、連鎖の中からフックに再び入ったときは +$30 の旧ベクタとして ROM の _SCSIDRV($FC0440。$7D4 に見えた ROM 内の値を覚えておく)を返す。入れ子の呼び出しは ROM で終わり、連鎖はほどける。`vs` の「ROM _SCSIDRV / chained calls out / nested chains served ROM」で見える。
 実機(XVI、vhd68 の SCSI ID 0 から起動)で STD / HD0($8000) / 2HD0($9070) を確認: いずれも Human68k が起動し、Pi の仮想 SCSI(ID 2)も見える。
 SRAM への書込みは $E8E00D = $31 で許可してから行う(emu68k_sram_write)。
 

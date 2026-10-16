@@ -640,7 +640,7 @@ int vmpu68_sramboot_set (int on, boolean save)
 const char *vmpu68_hw_rev (void)
 {
     if (cfg_hw ()[0]) return cfg_hw ();
-    return vmpu68_board_id () == 1 ? "1.0" : (vmpu68_psram_on () || hw_psram_present ()) ? "2.1" : "2.0";   // 2.x: PSRAM chips (the FPGA's self test, or a working window) tell 2.1 from 2.0 (the 2.0.1 schematic was never made); hw=2.1 in vmpu68.cfg
+    return vmpu68_board_id () == 1 ? "1.0" : (vmpu68_psram_on () || hw_psram_present ()) ? "2.1" : "2.0";   // 2.x: PSRAM chips (the FPGA's self test, or a working window) tell 2.1 from 2.0; hw= in vmpu68.cfg overrides
 }
 
 // Runtime settings (Web UI /api/config, VMPU68.X through the information
@@ -3026,9 +3026,9 @@ static void fpga_version_fixup (void)
             { 0xCFA4A6A1, 0x010001 },   // 1.0.1 rc17 (output delay fixed to slow=0 -> 1, no config register)
             { 0x3B251A61, 0x010001 },   // 1.0.1 rc16 (no output stage: cold-start write loss at 16 MHz, docs 56.13)
             { 0xECA6D487, 0x010200 },   // 1.2.0 (1.2.0: bus outputs from IO registers clocked by the bus clock, docs 57: no output delay, no per-bitstream tuning; configuration register 1 = rd5, register 0 ignored)
-            { 0x8AA9851B, 0x020000 },   // 2.0.0 (core 2.1 PSRAM window as a bus slave, cycle end = AS+UDS+LDS negated, DTACK pin gated by the raw AS)
-            { 0xEAD23995, 0x020000 },   // 2.0.0 (ps15: the DTACK driver self test also holds during our own bus cycles - EXDTACK wire test at BootX68; seed 5, 67.05 MHz)
-            { 0x10F8C8F2, 0x020000 },   // 2.0.0 (+ PSRAM bursts on the Pi path: streamed reads to the 32-byte block end, posted writes continue an open frame)
+            { 0x8AA9851B, 0x010400 },   // 1.4.0 pre-release (2.0.0h: core 2.1 PSRAM window as a bus slave, cycle end = AS+UDS+LDS negated, DTACK pin gated by the raw AS)
+            { 0x10F8C8F2, 0x010400 },   // 1.4.0 pre-release (+ PSRAM bursts on the Pi path: streamed reads to the 32-byte block end, posted writes continue an open frame)
+            { 0xEAD23995, 0x010400 },   // 1.4.0 (ps15: + the DTACK driver self test also holds during our own bus cycles - EXDTACK wire test at BootX68; seed 5, 67.05 MHz)
         };
         for (unsigned i = 0; i < sizeof known / sizeof known[0]; i++) if (known[i].sum == sum && len == 135100) { flags = known[i].ver; from = "release table"; }
     }
@@ -3744,7 +3744,7 @@ static uint32_t probe_main_ram (void)
 
 // core 2.1 PSRAM window scan: map [base, 12 MB) and check that the window
 // really stores data.  The CTRL diagnostics bit (VDIAG_PSRAM) is not enough:
-// on bitstreams before 1.1 the same bit was 'armed' and reads 1, so a 2.0.1
+// on bitstreams before 1.1 the same bit was 'armed' and reads 1, so a 2.0
 // board on 1.0.0 looked like it had 12 MB.  Reads the last word of every
 // megabyte in the window (an unpopulated address ends in a bus error) and
 // writes two patterns to three words (first, middle, last), reading them
@@ -4165,12 +4165,15 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
     }
     else
     {
-        int st = vmpu68_sramboot_state ();     // off in cfg (the default from 2.0.0): take our program out if it is still there (a fresh SD card after it was on)
+        int st = vmpu68_sramboot_state ();     // off in cfg (the default from 1.4.0): take our program out if it is still there (a fresh SD card after it was on)
         if (st == 1 || st == 3)
         {
             int rc = sramboot_remove ();
             CLogger::Get ()->Write (FromKernel, LogNotice, "sramboot: off in cfg - removed the boot screen program from the SRAM (state %d)%s", st, rc ? " - SRAM WRITE FAILED" : "");
         }
+        unsigned mounted = 0;                  // the virtual SCSI's IOCS hook is installed by that program: without it the images are invisible
+        for (unsigned id = 0; id < VSCSI_IDS; id++) if (vscsi_slot (id) && vscsi_slot (id)->mounted) mounted++;
+        if (mounted) CLogger::Get ()->Write (FromKernel, LogWarning, "vscsi: %u image(s) mounted but the boot screen is off - the IOCS hook is not installed, the virtual SCSI is not visible to the X68000 (turn the boot screen on)", mounted);
     }
     hw_rst_seen (1);                           // the reset that got us here (or the machine's power-on reset) is handled
     s_sup.bBtnReset = FALSE;

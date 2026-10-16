@@ -10,7 +10,7 @@
 // Loaded after the page's own script, so $, st, esc, msg and `found` exist.
 #pragma once
 static const char s_VscsiJs[] = R"JS(
-let vsDir="/",vsIds=[],vsFiles=[],vsAll=[];
+let vsDir="/",vsIds=[],vsFiles=[],vsAll=[],vsSb=true;
 const num=n=>Number(n).toLocaleString("en-US");
 const vsJoin=n=>(vsDir==="/"?"":vsDir)+"/"+n;
 const isImg=n=>/\.(hds|hdf|img|iso)$/i.test(n),isIso=n=>/\.iso$/i.test(n),isXdf=n=>/\.(xdf|zip|dim|vfb)$/i.test(n);
@@ -29,10 +29,12 @@ function h68kSafeName(raw){raw=raw.replace(/ /g,"").replace(/[?*:;"<>|\\\/+,=\[\
 async function api(m,u){try{return await(await fetch(u,{method:m})).json()}catch(e){return {ok:false,error:String(e)}}}
 function vsTab(t){document.querySelectorAll('.tabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));$("#tab-cpu").style.display=t==="cpu"?"":"none";$("#tab-scsi").style.display=t==="scsi"?"":"none";try{localStorage.setItem("vmpu68tab",t)}catch(e){}if(t==="scsi")vsRefresh()}
 async function vsRefresh(){await vsStatus();try{const s=await(await fetch("/api/sd",{cache:"no-store"})).json();vsSd(s)}catch(e){}vsLs()}
-async function vsStatus(){try{const j=await st();vsIds=j.ids||[];vsDev()}catch(e){}}
+async function vsStatus(){try{const j=await st();vsIds=j.ids||[];if(j.sramboot!==undefined)vsSb=!!j.sramboot;vsDev()}catch(e){}}
+// the IOCS hook of the virtual SCSI lives in the boot screen program (SRAM): mounting needs the boot screen on
+async function vsNeedSb(){try{const j=await st();if(j.sramboot)return true;if(!(await ask("仮想SCSIを使うには起動画面をONにする必要があります。\n起動画面をONにしてイメージをマウントします","OK")))return false;await cfgSet("sramboot",1);const k=await st();if(!k.sramboot){msg("起動画面をONにできませんでした");return false}return true}catch(e){return true}}
 // ---- SCSI IDs ----
 const mountedIdOf=p=>vsIds.findIndex(s=>s.mounted&&(s.path||"").toLowerCase()===p.toLowerCase());
-function vsDev(){$("#vsdev").innerHTML=vsIds.map((s,i)=>`<div class="row"><span><span class="idlabel">ID ${i}</span>${s.mounted?`${esc(s.name)} <small>${num(s.mb)} MB${s.cd?" · CD-ROM":""}${s.wp?" · 書込み禁止":""}${s.direct===false?" · FatFs 経由(断片化)":""}</small>`:s.empty?'<small>イジェクト済み(リセットまで「媒体なし」と答えます)</small>':'<small>空き</small>'}</span><span>${s.mounted?`<button onclick="vsEjectAsk(${i})">イジェクト</button>`:""}</span></div>`).join("")}
+function vsDev(){$("#vsdev").innerHTML=(!vsSb&&vsIds.some(s=>s.mounted)?'<div class="row" style="color:#f0c060">起動画面がOFFのため仮想SCSIは使えません。仮想SCSIを使うには起動画面をONにしてください。</div>':"")+vsIds.map((s,i)=>`<div class="row"><span><span class="idlabel">ID ${i}</span>${s.mounted?`${esc(s.name)} <small>${num(s.mb)} MB${s.cd?" · CD-ROM":""}${s.wp?" · 書込み禁止":""}${s.direct===false?" · FatFs 経由(断片化)":""}</small>`:s.empty?'<small>イジェクト済み(リセットまで「媒体なし」と答えます)</small>':'<small>空き</small>'}</span><span>${s.mounted?`<button onclick="vsEjectAsk(${i})">イジェクト</button>`:""}</span></div>`).join("")}
 function vsEjectAsk(i){const s=vsIds[i];if(confirm(`${s.name} をイジェクトしますか?\n(X68000がアクセス中でないことを確認してください)`))vsEject(i)}
 async function vsEject(i){const j=await api("POST",`/api/eject?slot=${i}`);msg(j.ok?`ID ${i} をイジェクトしました`:"失敗");vsRefresh()}
 // ---- SD card ----
@@ -72,7 +74,7 @@ function vsPkShow(ttl,body,wide){const m=$("#vsmodal");m.innerHTML=`<div class="
 function vsPick(fi){const f=vsFiles[fi],p=vsJoin(f.n),iso=isIso(f.n);let h=`<div class="meta">${iso?"CD-ROMとして":""}マウントするファイル:</div><div class="name" style="margin-bottom:8px">${esc(f.n)}</div><div class="meta">マウント先の SCSI ID を選択:</div>`;
  vsIds.forEach((s,i)=>{h+=s.mounted?`<button class="idbtn" disabled>ID ${i}&nbsp;&nbsp;<small>使用中: ${esc(s.name)}</small></button>`:`<button class="idbtn" onclick="vsMount(${i},'${esc(p)}')">ID ${i}&nbsp;&nbsp;<small>空き</small></button>`});
  h+=`<label class="chk" style="display:block;margin:8px 0 0"><input type="checkbox" id="vsro"${iso?" checked disabled":""}> 書込み禁止でマウントする</label><p style="margin-bottom:0"><button onclick="vsPkHide()">キャンセル</button></p>`;vsPkShow("マウント",h)}
-async function vsMount(id,p){const ro=$("#vsro")&&$("#vsro").checked?1:0;vsPkHide();const j=await api("POST",`/api/mount?slot=${id}&path=${encodeURIComponent(p)}&ro=${ro}`);msg(j.ok?`ID ${id} に ${p.split("/").pop()} をマウントしました`:"失敗: "+(j.error||""));vsRefresh()}
+async function vsMount(id,p){if(!(await vsNeedSb()))return;const ro=$("#vsro")&&$("#vsro").checked?1:0;vsPkHide();const j=await api("POST",`/api/mount?slot=${id}&path=${encodeURIComponent(p)}&ro=${ro}`);msg(j.ok?`ID ${id} に ${p.split("/").pop()} をマウントしました`:"失敗: "+(j.error||""));vsRefresh()}
 async function vsRm(i){const f=vsFiles[i];if(!confirm(`${f.n} を削除しますか?`))return;const j=await api("POST","/api/file/rm?path="+encodeURIComponent(vsJoin(f.n)));msg(j.ok?"削除しました":"失敗: "+(j.error||""));vsLs()}
 async function vsRename(i){const f=vsFiles[i];const n=prompt("新しい名前",f.n);if(!n||n===f.n)return;const j=await api("POST",`/api/file/rename?path=${encodeURIComponent(vsJoin(f.n))}&to=${encodeURIComponent(vsJoin(n))}`);msg(j.ok?"名前を変更しました":"失敗: "+(j.error||""));vsLs()}
 async function vsMkdir(){const n=prompt("フォルダ名");if(!n)return;const j=await api("POST","/api/file/mkdir?path="+encodeURIComponent(vsJoin(n)));msg(j.ok?"作りました":"失敗: "+(j.error||""));vsLs()}

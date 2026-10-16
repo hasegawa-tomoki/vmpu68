@@ -33,7 +33,7 @@ cat > "$S/vmpu68.cfg" <<'CFG'
 name=X68000
 mhz=0
 wb=1
-jit=0
+jit=1
 sramboot=0
 CFG
 cat > "$S/README.txt" <<TXT
@@ -43,7 +43,7 @@ vmpu68 $VER SD card image
 2. (任意) SD の wpa_supplicant.conf.example を wpa_supplicant.conf にコピーして SSID とパスフレーズを書く。
    あとから基板のシリアルコンソール(Pi の USB-C、115200)で  wifi <ssid> <passphrase>  でも書ける。
 3. 基板に挿して電源 ON。初回起動は SD の vmpu68.vpk から FPGA に自動で書き込む(約 1〜2 分、Pi 本体の ACT LED が速く点滅。基板の RGB LED は消灯)。
-   終わると再起動して X68000 が動き出す。起動画面(X68030 風の MPU/RAM/CLOCK 表示)が欲しければ Web UI の「起動画面」を ON にする(既定は OFF)。
+   終わると再起動して X68000 が動き出す。起動画面(X68030 風の MPU/RAM/CLOCK 表示)が欲しければ Web UI の「起動画面」を ON にする(既定は OFF。仮想 SCSI を使うときは ON が必要)。
 4. 復旧したいときも同じ手順で焼き直せばよい(FPGA は毎回書き直される。Wi-Fi の設定は消えるので再度書く)。
    初回書込みに失敗すると SD に provision.failed ができて次回は再試行しない。消せばもう一度試す。
 Web UI: http://<基板の IP>/  コンソール: wifi / upd / fpga / rm / st など
