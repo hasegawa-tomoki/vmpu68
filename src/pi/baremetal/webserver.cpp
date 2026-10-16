@@ -574,7 +574,7 @@ fver, CTimer::Get ()->GetUptime (), fsum, ram_mb (), bus_mhz10 () / 10, bus_mhz1
         CString N; for (const char *q = cfg_name (); *q; q++) { if (*q == '"' || *q == '\\') N.Append ("\\"); char c[2] = { *q, 0 }; N.Append (c); }
         Content.Format ("{\"ok\":%s,\"mhz_limit\":%u,\"wb\":%s,\"jit\":%s,\"sramboot\":%s,\"sramboot_state\":%d,\"smi\":%s,\"board\":%d,\"psram_present\":%s,\"onboard_mb\":%u,\"psram_mb\":%u,\"psram_cfg\":%u,\"exdtack\":%d,\"name\":\"%s\"%s%s}", (sbrc || smirc) ? "false" : "true", vmpu68_mhz_limit (), emu68k_wb_enabled () ? "true" : "false", jit_enabled () ? "true" : "false",
                         cfg_sramboot () ? "true" : "false", vmpu68_sramboot_state (), hw_smi () ? "true" : "false", vmpu68_board_id (), hw_psram_present () ? "true" : "false", vmpu68_onboard_mb (), vmpu68_psram_mb (), cfg_psram (), vmpu68_exdtack (), (const char *) N,
-                        sbrc ? ",\"error\":\"SRAM write failed (X68000 off?)\"" : "",
+                        sbrc == -2 ? ",\"error\":\"another SRAM program is installed - the boot screen was not installed\"" : sbrc ? ",\"error\":\"SRAM write failed (X68000 off?)\"" : "",
                         smirc == -1 ? ",\"error\":\"SMI is only on core 2.x boards\"" : smirc ? ",\"error\":\"the FPGA did not answer through SMI\"" : "");
     }
     else if (strcmp (pPath, "/api/mount") == 0)    // /api/mount?slot=<0-6>&path=/vscsi/x.hds[&ro=1]: virtual SCSI (vhd68-compatible)

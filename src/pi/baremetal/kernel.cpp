@@ -534,34 +534,64 @@ unsigned vmpu68_mhz_limit (void) { return s_emu_mhz; }
 // BootX68 re-checks every machine boot (dead battery, other software).
 #define SRAM_BOOT_DEV   0xED0018u
 #define SRAM_BOOT_PROG  0xED0100u
+#define SRAM_BOOT_VER   (SRAM_BOOT_PROG + 12)   // +12: program version (2 = restores the boot device below)
+#define SRAM_BOOT_SAVE  (SRAM_BOOT_PROG + 14)   // +14: SWITCH.X's BOOT (the previous $ED0018), written back by the program after the screen
+// SWITCH.X's BOOT lives in $ED0018; the screen needs it at $B000 (SRAM boot).  So BootX68 saves the
+// previous value at +14 and arms $B000 at every reset, and the program writes it back after the
+// screen: STD then goes on as usual, anything else (HD first, a drive, ROM) restarts the IPL so it
+// boots from that device.  While Human68k runs $ED0018 holds the user's value, so SWITCH.X works.
+// 0 nothing runnable, 1 ours (this build), 2 someone else's program (never touched), 3 ours but another build
 int vmpu68_sramboot_state (void)
 {
     if (hw_is_mock ()) return -1;
     static u8 cur[SRAMBOOT_LEN];
-    u8 dev[2];
     emu68k_sram_read (SRAM_BOOT_PROG, cur, sizeof cur);
-    emu68k_sram_read (SRAM_BOOT_DEV, dev, 2);
     if (cur[0] != 0x60) return 0;                                   // nothing runnable there
     if (memcmp (cur + 4, "VMPU68SB", 8) != 0) return 2;             // someone else's SRAM program
-    if (dev[0] != 0xB0 || dev[1] != 0x00) return 0;                 // ours, but not armed
-    if (memcmp (cur, sramboot_bin, sizeof cur) != 0) return 3;      // ours, but not this build (whole program compared)
+    if (memcmp (cur, sramboot_bin, 14) != 0 || memcmp (cur + 16, sramboot_bin + 16, sizeof cur - 16) != 0) return 3;   // not this build (+14/15 is the saved BOOT)
     return 1;
 }
-static int sramboot_install (int on)
+static boolean sram_is_ram_boot (void) { u8 d[2]; emu68k_sram_read (SRAM_BOOT_DEV, d, 2); return d[0] == 0xB0 && d[1] == 0x00; }
+// Arm the screen for the next machine boot.  *pSaved gets the BOOT value kept for the program.
+// Returns the number of bytes the SRAM did not take, -2 when another program is there (left alone).
+static int sramboot_arm (int *pState, u8 *pSaved)
 {
+    int st = vmpu68_sramboot_state ();
+    if (pState) *pState = st;
+    if (st == 2) return -2;
     unsigned bad = 0;
-    if (on)
+    u8 dev[2]; emu68k_sram_read (SRAM_BOOT_DEV, dev, 2);
+    if (st != 1) bad += emu68k_sram_write (SRAM_BOOT_PROG, sramboot_bin, SRAMBOOT_LEN);   // install / refresh (+14 = STD)
+    if (!(dev[0] == 0xB0 && dev[1] == 0x00))                        // the user's BOOT (SWITCH.X): keep it for the program
     {
-        static const u8 dev[2] = { 0xB0, 0x00 };
-        bad += emu68k_sram_write (SRAM_BOOT_PROG, sramboot_bin, SRAMBOOT_LEN);
-        bad += emu68k_sram_write (SRAM_BOOT_DEV, dev, 2);
+        bad += emu68k_sram_write (SRAM_BOOT_SAVE, dev, 2);
+        static const u8 ram[2] = { 0xB0, 0x00 };
+        bad += emu68k_sram_write (SRAM_BOOT_DEV, ram, 2);
     }
-    else
+    else if (st == 1) emu68k_sram_read (SRAM_BOOT_SAVE, dev, 2);   // already RAM (the screen was interrupted before it could write back): keep what is saved
+    else { dev[0] = 0; dev[1] = 0; }                                // RAM boot with no program of this build before it: nothing to restore, STD
+    if (pSaved) { pSaved[0] = dev[0]; pSaved[1] = dev[1]; }
+    return (int) bad;
+}
+// Take the screen out: the IPL's SRAM check skips a program that does not start with BRA.  $ED0018
+// goes back to the saved BOOT when it is still armed (STD when nothing usable is saved).
+static int sramboot_remove (void)
+{
+    int st = vmpu68_sramboot_state ();
+    if (st == 2) return -2;
+    unsigned bad = 0;
+    if (st == 1 || st == 3)
     {
+        if (sram_is_ram_boot ())
+        {
+            u8 ver[2], dev[2] = { 0, 0 };
+            emu68k_sram_read (SRAM_BOOT_VER, ver, 2);
+            if (ver[0] == 0 && ver[1] >= 2) emu68k_sram_read (SRAM_BOOT_SAVE, dev, 2);   // older programs have no saved BOOT
+            if (dev[0] == 0xB0 && dev[1] == 0x00) { dev[0] = 0; dev[1] = 0; }
+            bad += emu68k_sram_write (SRAM_BOOT_DEV, dev, 2);
+        }
         static const u8 zero[2] = { 0, 0 };
-        if (vmpu68_sramboot_state () == 2) return 0;               // not ours: leave it alone
-        bad += emu68k_sram_write (SRAM_BOOT_DEV, zero, 2);          // STD boot again
-        bad += emu68k_sram_write (SRAM_BOOT_PROG, zero, 2);         // no BRA: the IPL's SRAM check skips it
+        bad += emu68k_sram_write (SRAM_BOOT_PROG, zero, 2);
     }
     return (int) bad;
 }
@@ -585,19 +615,23 @@ int vmpu68_smi_set (int on, boolean save)
     return r;
 }
 
+// 0 ok, >0 bytes the SRAM did not take, -2 another SRAM program is installed (nothing changed, not saved)
 int vmpu68_sramboot_set (int on, boolean save)
 {
     int rc = -1;
+    u8 saved[2] = { 0, 0 };
     if (!hw_is_mock ())
     {
         emu_quiesce ();
-        rc = sramboot_install (on);
+        rc = on ? sramboot_arm (NULL, saved) : sramboot_remove ();
         s_emu_run = TRUE;
         DataSyncBarrier ();
     }
+    if (rc == -2) { CLogger::Get ()->Write (FromKernel, LogWarning, "sramboot: another SRAM program is installed - not touched"); return rc; }
     if (save) { cfg_set_sramboot (on); cfg_save (); }
-    CLogger::Get ()->Write (FromKernel, LogNotice, "sramboot: %s%s%s", on ? "installed" : "removed",
-                    rc ? " - SRAM WRITE FAILED" : "", save ? " (saved)" : "");
+    CLogger::Get ()->Write (FromKernel, LogNotice, "sramboot: %s%s%s", on ? "armed" : "removed",
+                    rc > 0 ? " - SRAM WRITE FAILED" : "", save ? " (saved)" : "");
+    if (on && rc == 0) CLogger::Get ()->Write (FromKernel, LogNotice, "sramboot: boot device %02X%02X saved for the program", saved[0], saved[1]);
     return rc;
 }
 // Hardware revision shown by vhd68/vfd68 as "HW x.y": the probe only tells
@@ -4121,18 +4155,20 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
             CLogger::Get ()->Write (FromKernel, LogNotice, "SRAM memory size: %u MB -> %u MB (IPL/Human68k main memory)%s", have >> 20, want >> 20, bad ? " - SRAM WRITE FAILED" : "");
         }
     }
-    if (cfg_sramboot ())                       // boot screen program: (re)install when missing or outdated
+    if (cfg_sramboot ())                       // boot screen: arm it for this boot (program installed/refreshed, SWITCH.X's BOOT saved, $ED0018 = RAM)
     {
-        int st = vmpu68_sramboot_state ();
-        if (st == 0 || st == 3) { int rc = sramboot_install (1); CLogger::Get ()->Write (FromKernel, LogNotice, "sramboot: %s (state %d)%s", rc ? "install failed" : "installed", st, rc ? " - SRAM WRITE FAILED" : ""); }
-        else if (st == 2) CLogger::Get ()->Write (FromKernel, LogWarning, "sramboot: another SRAM program is installed - leaving it");
+        int st = 0; u8 saved[2] = { 0, 0 };
+        int rc = sramboot_arm (&st, saved);
+        if (rc == -2) CLogger::Get ()->Write (FromKernel, LogWarning, "sramboot: another SRAM program is installed - leaving it");
+        else CLogger::Get ()->Write (FromKernel, LogNotice, "sramboot: armed (program %s, boot device %02X%02X saved for the program)%s",
+                                     st == 1 ? "kept" : st == 3 ? "updated" : "installed", saved[0], saved[1], rc ? " - SRAM WRITE FAILED" : "");
     }
     else
     {
-        int st = vmpu68_sramboot_state ();     // off in cfg (the default from 2.0.0): take our program out if it is still armed (a fresh SD card after it was on)
+        int st = vmpu68_sramboot_state ();     // off in cfg (the default from 2.0.0): take our program out if it is still there (a fresh SD card after it was on)
         if (st == 1 || st == 3)
         {
-            int rc = sramboot_install (0);
+            int rc = sramboot_remove ();
             CLogger::Get ()->Write (FromKernel, LogNotice, "sramboot: off in cfg - removed the boot screen program from the SRAM (state %d)%s", st, rc ? " - SRAM WRITE FAILED" : "");
         }
     }
@@ -4299,6 +4335,7 @@ TShutdownMode CKernel::Run (void)
                 else if (off == 0xF2) vmpu68_apply_settings (-1, val ? 1 : 0, -1, TRUE);
                 else if (off == 0xF4) vmpu68_apply_settings (-1, -1, val ? 1 : 0, TRUE);
                 else if (off == 0xF6) vmpu68_sramboot_set (val ? 1 : 0, TRUE);
+                else if (off == 0xF8) CLogger::Get ()->Write (FromKernel, LogNotice, "sramboot: the program wrote boot device %04X back and restarts the IPL to boot from it", val);   // SRAM boot screen, after the screen (STD needs no restart)
                 else if (off == 0xFA) { cfg_set_name (emu68k_info_name ()); cfg_save (); CLogger::Get ()->Write (FromKernel, LogNotice, "cfg: name=\"%s\" (VMPU68.X)", cfg_name ()); }
                 else if (off == 0xFC) vmpu68_smi_set (val ? 1 : 0, TRUE);   // SMI transport (VMPU68.X -t)
             }

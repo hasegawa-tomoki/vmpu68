@@ -68,6 +68,8 @@ CYC_X10         equ     655360000       ; 65536000 サイクル x 10 (MHz x10 = 
                 ifd     SRAMMODE
 ; SRAM 起動プログラム(SRAM 版: build.sh -DSRAMMODE): 基板側が $ED0100 に書き込み、$ED0018 = $B000 にする。
 ; IPL は $ED0100 の先頭が BRA($60)なら jsr で呼び、RTS で戻ると通常の起動(FD → HD)に進む(IPL ROM $FF0310)。
+; 基板はリセットのたびに元の $ED0018(SWITCH.X の BOOT)を +14 に保存してから $B000 にし、このプログラムが
+; 表示のあと書き戻す。STD 以外(HD 優先など)なら IPL を最初からやり直してその装置から起動させる(sstart 末尾)。
 ; 通常起動では IPL は画面に何も出さないので、ここで X68030 風の 4 行を描いて SRAM_HOLD_US だけ見せる。
 ; SRAM は書き込み禁止なので、表示バッファは RAM の SRAM_BUF(IPL の作業域 $0〜$1FFF、スタック $2000 より上)を使う。
                 org     $ED0100
@@ -75,7 +77,8 @@ SRAM_BUF        equ     $3000
 SRAM_HOLD_US    equ     1500000
                 bra.w   sstart
                 dc.b    'VMPU68SB'      ; +4: 基板側が識別する署名
-                dc.w    1               ; +12: SRAM 版の版数
+                dc.w    2               ; +12: SRAM 版の版数(2: +14 の起動装置を書き戻す)
+sram_bootdev:   dc.w    0               ; +14: 基板が保存した起動装置(SWITCH.X の BOOT = $ED0018 の元の値)。表示後に書き戻す
                 endc
 
 ; ---------------------------------------------------------------- デバイスヘッダ
@@ -717,7 +720,25 @@ sstart:
                 cmp.l   #SRAM_HOLD_US,d0
                 bcs     .shold
 .sdone:         bsr     vs_install      ; 仮想 SCSI: IOCS _SCSIDRV のフックを入れる(ポートが無ければ何もしない)
-                movem.l (sp)+,d0-d7/a0-a6
+; 基板が +14 に保存した起動装置(SWITCH.X の BOOT)を $ED0018 に書き戻す。$B000 なら保存値なし(そのまま戻る)。
+; STD($0000)なら IPL に戻って通常の起動(FD → HD)。それ以外(HD 優先など)は IPL を入口からやり直して
+; その装置から起動させる。$ED0018 はもう RAM ではないのでこのプログラムは二度目は呼ばれず、次のリセットで
+; 基板がまた保存して RAM にする。仮想 SCSI のフックは、IPL がベクタを初期化し直しても Pi の見張りが先頭に戻す。
+                move.w  sram_bootdev(pc),d0
+                cmp.w   #$B000,d0
+                beq     .sret
+                move.b  #$31,$E8E00D            ; SRAM 書込み許可
+                move.w  d0,$ED0018
+                clr.b   $E8E00D                 ; 書込み禁止に戻す
+                tst.w   d0
+                beq     .sret                   ; STD: IPL に戻る
+                LEAINFO a6
+                move.w  d0,$F8(a6)              ; 基板に知らせる(ログ「sramboot: the program restarts the IPL」)
+                ori     #$0700,sr               ; リセット直後と同じく割込み禁止で IPL の入口へ
+                movea.l $FF0000,sp              ; IPL ROM の初期スタック
+                movea.l $FF0004,a0              ; IPL ROM の入口
+                jmp     (a0)
+.sret:          movem.l (sp)+,d0-d7/a0-a6
                 rts
 msg_home:       dc.b    27,'[1;1H',0    ; 左上へ
                 even
