@@ -4127,6 +4127,15 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
         if (st == 0 || st == 3) { int rc = sramboot_install (1); CLogger::Get ()->Write (FromKernel, LogNotice, "sramboot: %s (state %d)%s", rc ? "install failed" : "installed", st, rc ? " - SRAM WRITE FAILED" : ""); }
         else if (st == 2) CLogger::Get ()->Write (FromKernel, LogWarning, "sramboot: another SRAM program is installed - leaving it");
     }
+    else
+    {
+        int st = vmpu68_sramboot_state ();     // off in cfg (the default from 2.0.0): take our program out if it is still armed (a fresh SD card after it was on)
+        if (st == 1 || st == 3)
+        {
+            int rc = sramboot_install (0);
+            CLogger::Get ()->Write (FromKernel, LogNotice, "sramboot: off in cfg - removed the boot screen program from the SRAM (state %d)%s", st, rc ? " - SRAM WRITE FAILED" : "");
+        }
+    }
     hw_rst_seen (1);                           // the reset that got us here (or the machine's power-on reset) is handled
     s_sup.bBtnReset = FALSE;
     s_emu_run = TRUE;

@@ -130,7 +130,7 @@ Linux 版と同じ hw.c / vmpu68_io.c をそのままベアメタルでコンパ
 
 MBR + FAT32(64 MB)の `vmpu68-sd-<ver>.img.xz`(Raspberry Pi Imager の「カスタムイメージ」で焼ける)と、既存カードに
 上書きする人向けの `vmpu68-sd-<ver>.zip` を作る。中身: circle のブートファイル、config.txt、kernel8-rpi4.img、
-同じ版の `vmpu68.vpk`、vmpu68.cfg(sramboot=1、jit=0)、vmpu68.cfg.sample、wpa_supplicant.conf.example、Wi-Fi ファームウェア、README.txt。
+同じ版の `vmpu68.vpk`、vmpu68.cfg(sramboot=0、jit=0。1.x は sramboot=1 だった)、vmpu68.cfg.sample、wpa_supplicant.conf.example、Wi-Fi ファームウェア、README.txt。
 Wi-Fi の資格情報と A/B ブートの残骸、fpga.sum は入れない。
 
 初回起動(SD:/vmpu68.vpk があって SD:/fpga.sum が無い = 焼いた直後)にカーネルは hw_init の前に:
