@@ -52,6 +52,7 @@ static boolean           s_x68_on;             // PLL locked = X68000 clock pres
 static boolean           s_fpga_frozen;        // FPGA answers but its clock is stopped (2.x with the X68000 off): waiting, not re-initialising
 static boolean           s_psram_on;           // core 2.1: the PSRAM window is mapped above the onboard RAM
 static char              s_psram_scan[64] = "not run";   // last PSRAM window scan: "passed" or why it failed (console 'psram')
+static int               s_exdtack = -1;              // core 2.1 EXDTACK wire (Q4 -> R24): -1 not tested, 0 not connected, 1 connected (tested at BootX68)
 boolean vmpu68_psram_on (void) { return s_psram_on; }
 
 // X68000 supervision state (main loop; here so that "auto" can show it)
@@ -522,6 +523,7 @@ static void info_update (void)
 unsigned vmpu68_equiv_mhz10 (void) { return s_equiv_mhz10; }
 unsigned vmpu68_onboard_mb (void) { return s_onboard_mb; }
 unsigned vmpu68_psram_mb (void) { return (s_psram_on && s_psram_top > (s_onboard_mb << 20)) ? (s_psram_top >> 20) - s_onboard_mb : 0; }   // extension in use (MB)
+int vmpu68_exdtack (void) { return s_exdtack; }   // core 2.1 EXDTACK wire: 1 connected, 0 not, -1 not tested (Web UI shows the extension as not available at 0)
 unsigned vmpu68_mhz_limit (void) { return s_emu_mhz; }
 
 // X68030-style boot screen: the IPL's SRAM boot ($ED0018 = $B000) calls the
@@ -2660,9 +2662,9 @@ static int exec_cmd (const char *line, put_fn out, void *ctx,
     {
         unsigned b, t; int en, sl, pa;
         hw_psram_get (&b, &t, &en, &sl, &pa);
-        R.Format ("psram: diag bit %u (1.0.0 bitstreams: always 1), scan %s, window %s %u-%u (64 KB blocks %02X-%02X), slave %s, passive %s, cfg psram=%u\r\n",
+        R.Format ("psram: diag bit %u (1.0.0 bitstreams: always 1), scan %s, window %s %u-%u (64 KB blocks %02X-%02X), slave %s, passive %s, cfg psram=%u, EXDTACK wire %s\r\n",
                   hw_psram_present () ? 1u : 0u, s_psram_scan, en ? "on" : "off", b >> 4, t >> 4, b, t,
-                  sl ? "on" : "off", pa ? "on" : "off", cfg_psram ());
+                  sl ? "on" : "off", pa ? "on" : "off", cfg_psram (), s_exdtack == 1 ? "connected" : s_exdtack == 0 ? "NOT connected" : "not tested");
     }
     else if (p[0] == 'p' && p[1] == 'a' && p[2] == 's' && p[3] == 's')    // passive 0|1: riser 2.0 experiment - the FPGA stops driving the bus (a real CPU runs)
     {
@@ -2991,6 +2993,7 @@ static void fpga_version_fixup (void)
             { 0x3B251A61, 0x010001 },   // 1.0.1 rc16 (no output stage: cold-start write loss at 16 MHz, docs 56.13)
             { 0xECA6D487, 0x010200 },   // 1.2.0 (1.2.0: bus outputs from IO registers clocked by the bus clock, docs 57: no output delay, no per-bitstream tuning; configuration register 1 = rd5, register 0 ignored)
             { 0x8AA9851B, 0x020000 },   // 2.0.0 (core 2.1 PSRAM window as a bus slave, cycle end = AS+UDS+LDS negated, DTACK pin gated by the raw AS)
+            { 0xEAD23995, 0x020000 },   // 2.0.0 (ps15: the DTACK driver self test also holds during our own bus cycles - EXDTACK wire test at BootX68; seed 5, 67.05 MHz)
             { 0x10F8C8F2, 0x020000 },   // 2.0.0 (+ PSRAM bursts on the Pi path: streamed reads to the 32-byte block end, posted writes continue an open frame)
         };
         for (unsigned i = 0; i < sizeof known / sizeof known[0]; i++) if (known[i].sum == sum && len == 135100) { flags = known[i].ver; from = "release table"; }
@@ -3986,10 +3989,39 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
     uint32_t onboard = probe_main_ram ();
     s_psram_on = FALSE;
     char why[64] = "";
+    // core 2.1: other bus masters (the DMAC) reach the PSRAM extension only
+    // through the EXDTACK wire (Q4 -> R24 / IC34 pin 11).  Test it with one
+    // bus cycle: hold the DTACK driver on and read just above the onboard RAM,
+    // where nothing answers.  The machine forwards EXDTACK to DTACK inside a
+    // bus cycle, so the read ends normally with the wire and with a bus error
+    // without it.  Without the wire the extension stays off (DMA into it
+    // would fail with bus errors).
+    s_exdtack = -1;
+    if (!hw_is_mock () && hw_psram_present () && onboard && onboard < 0xC00000)
+    {
+        uint16_t v = 0;
+        hw_clear_fault ();
+        uint16_t st0 = hw_bus_read (onboard, 1, &v);           // driver off: nothing answers there, so a bus error is expected
+        hw_clear_fault ();
+        hw_dtack_test (1);
+        uint16_t st1 = hw_bus_read (onboard, 1, &v);           // driver on: DTACK with the wire, a bus error without it
+        hw_dtack_test (0);
+        hw_clear_fault ();
+        if (!(st0 & VST_FAULT))
+            CLogger::Get ()->Write (FromKernel, LogWarning, "EXDTACK wire: not tested (a read at %06X ended with DTACK even without the driver)", (unsigned) onboard);
+        else
+        {
+            s_exdtack = (st1 & VST_FAULT) ? 0 : 1;
+            CLogger::Get ()->Write (FromKernel, s_exdtack ? LogNotice : LogWarning, "EXDTACK wire: %s (reads at %06X: driver off -> bus error, driver on -> %s)",
+                                    s_exdtack ? "connected" : "NOT connected - the PSRAM extension stays off", (unsigned) onboard, (st1 & VST_FAULT) ? "bus error" : "DTACK");
+        }
+    }
     // the window ends at the onboard RAM plus the extension wanted (cfg psram=), 12 MB at most
     uint32_t top_want = onboard + (cfg_psram_ext_mb () << 20);
     if (top_want > 0xC00000) top_want = 0xC00000;
-    if (cfg_psram () && onboard && onboard < top_want)
+    if (s_exdtack == 0)
+        strncpy (s_psram_scan, "off (EXDTACK not connected)", sizeof s_psram_scan - 1);
+    else if (cfg_psram () && onboard && onboard < top_want)
     {
         s_psram_on = probe_psram_window (onboard, top_want, why, sizeof why);   // scanned, never taken from the diagnostics bit alone
         strncpy (s_psram_scan, s_psram_on ? "passed" : why, sizeof s_psram_scan - 1); s_psram_scan[sizeof s_psram_scan - 1] = 0;
@@ -4018,6 +4050,8 @@ void CKernel::BootX68 (const char *pWhy, unsigned nStatus, boolean bPowerOn)
                     s_psram_on ? " + PSRAM" : "", bRamChanged ? " - shadow remapped" : "");
     if (s_psram_on)
         CLogger::Get ()->Write (FromKernel, LogNotice, "PSRAM window: %u MB-%u MB (onboard RAM %u MB, scan passed)", onboard >> 20, s_psram_top >> 20, onboard >> 20);
+    else if (s_exdtack == 0)
+        CLogger::Get ()->Write (FromKernel, LogWarning, "PSRAM window: off (EXDTACK not connected: wire core 2.1 Q4 to R24 / IC34 pin 11 to use the extension)");
     else if (cfg_psram () && onboard && onboard < top_want)
         CLogger::Get ()->Write (FromKernel, LogNotice, "PSRAM window: off (scan failed: %s; diagnostics bit %u)", why, hw_psram_present () ? 1u : 0u);
     s_bus_cls = cfg_bus_select (s_bus_mhz10);

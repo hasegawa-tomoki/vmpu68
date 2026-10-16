@@ -119,7 +119,7 @@ module bus_engine #(parameter SNOOP_AW = 9) (
     input  wire [7:0]  ps_top,
     input  wire        ps_slave,
     input  wire        passive,     // never drive the bus or grant it: a real CPU runs (riser 2.0)
-    input  wire        dtack_test,  // hold the DTACK driver on while idle (driver self test, see pi_if)
+    input  wire        dtack_test,  // hold the DTACK driver on while we own the bus (driver self test / EXDTACK wire test, see pi_if)
     input  wire [2:0]  dbg_sel,     // slave-path debug page (see pi_if); dbg_clr clears the counters
     input  wire        dbg_clr,
     output reg  [7:0]  dbg_byte,
@@ -530,7 +530,7 @@ module bus_engine #(parameter SNOOP_AW = 9) (
     // so that DTACK goes away the moment the master negates AS; a glitch on
     // AS then drops DTACK for a few ns, which the master at worst sees as a
     // missed sample (one more wait state) while the data stays driven.
-    assign dtack_drv = (dtack_drv_r & ~as_n_i) | (dtack_test && own && (st == ST_IDLE));   // self test: driver on while idle
+    assign dtack_drv = (dtack_drv_r & ~as_n_i) | (dtack_test && own);   // self test: driver on whenever we own the bus (idle, and during our own cycles: the Pi reads an unmapped address to see whether EXDTACK reaches DTACK)
     wire sl_active = !own && ps_slave && ps_en;
     // AS asserted (synchronised) starts a cycle; the cycle is over only when
     // AS and both data strobes are negated.  A real end negates them together

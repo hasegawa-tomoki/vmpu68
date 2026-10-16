@@ -111,7 +111,7 @@ module pi_if (
     output reg  [7:0]  ps_top,
     output reg         ps_slave,
     output reg         passive,
-    output reg         dtack_test,    // rw = 1 word bit 9: drive DTACK low while the engine is idle (driver self test)
+    output reg         dtack_test,    // rw = 1 word bit 9: drive DTACK low while we own the bus (driver self test; with a read of an unmapped address: EXDTACK wire test)
     output reg  [2:0]  dbg_sel,       // rw = 1 word {bit 15, bits 11:10}: slave-path debug page shown in the CTRL low byte (0 = normal)
     output reg         dbg_clr,       // one-clock pulse when page 7 is selected: clears the slave-path debug counters
     input  wire [7:0]  dbg_byte,
