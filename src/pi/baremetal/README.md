@@ -262,7 +262,7 @@ SWITCH.X の BOOT 設定との両立(2.0.0): $ED0018 は SWITCH.X の BOOT 項�
 それ以外(HD 優先、2HD、ROM)なら IPL ROM の初期スタック($FF0000)と入口($FF0004)を読んで IPL を最初からやり直す。二度目は
 $ED0018 が RAM でないのでプログラムは呼ばれず、IPL がその装置から起動する(情報ポート +$F8 への書込みでログに
 「sramboot: the program wrote boot device …」が出る)。Human68k が動いている間は $ED0018 が元の値なので SWITCH.X はそのまま使える。
-仮想 SCSI の _SCSIDRV フックは IPL がベクタを初期化し直しても Pi の見張り(emu68k.c の vector keeper)が先頭に戻す。
+仮想 SCSI の _SCSIDRV フックは IPL がベクタを初期化し直しても Pi の見張り(emu68k.c の vector keeper)が先頭に戻す(書込み直後ではなく次の trap #15 がベクタを引くとき。その間 $7D4 は普通のメモリとして読み書きできるので、memtest68k のようにベクタ表を含めて試験するプログラムが誤ってエラーにしない)。
 実機(XVI、vhd68 の SCSI ID 0 から起動)で STD / HD0($8000) / 2HD0($9070) を確認: いずれも Human68k が起動し、Pi の仮想 SCSI(ID 2)も見える。
 SRAM への書込みは $E8E00D = $31 で許可してから行う(emu68k_sram_write)。
 

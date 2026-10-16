@@ -173,9 +173,13 @@ const uint32_t *emu68k_prof_ops(void) { return prof_op; }
 const uint32_t *emu68k_prof_blocks(uint64_t *instr, uint64_t *blocks) { if (instr) *instr = prof_instr; if (blocks) *blocks = prof_blocks; return prof_blk; }
 
 static void hook_periodic(unsigned int pc);
+static uint32_t vs_vec_pending;              /* the IOCS $F5 vector was overwritten: the hook goes back at the next TRAP #15 */
+static void vs_keeper_check(void);
 void emu68k_trace_hook(unsigned int pc)
 {
     in_fault = 0;
+    if (vs_vec_pending && shadow[pc & 0xFFFFFF] == 0x4E && shadow[(pc + 1) & 0xFFFFFF] == 0x4F)
+        vs_keeper_check();              /* TRAP #15 is about to run: put the hook back before the IOCS dispatcher reads $7D4 */
     if (!trace_frozen) trace_ring[trace_wp++ & (TRACE_N - 1)] = pc;
     if (prof_on) prof_tick(pc);
     /* IPL sampling every 8 instructions (~1us, comparable to a real
@@ -472,10 +476,11 @@ uint32_t emu68k_info_wlog(uint32_t back, uint32_t *entry)
  *   vector (written at install, updated by the vector keeper below, read
  *   by the handler to chain)   +$34 r: mask of IDs the Pi serves (bit n =
  *   ID n)   +$36 w: 1 = the X68000 saw S_RESET (logged)
- * Vector keeper: once a hook address is known, every write to the IOCS
- * vector $F5 ($7D4) that installs something else (the disk-resident SHARP
- * driver brings its own SCSI IOCS) is undone: the new value becomes the
- * chained vector and the hook goes back in, so the Pi's IDs stay visible. */
+ * Vector keeper: once a hook address is known, a write to the IOCS vector
+ * $F5 ($7D4) that installs something else (the disk-resident SHARP driver
+ * brings its own SCSI IOCS) is undone at the next TRAP #15: the new value
+ * becomes the chained vector and the hook goes back in, so the Pi's IDs stay
+ * visible.  Between the write and the call $7D4 reads back as written. */
 static uint32_t watch_addr, watch_end, watch_addr2, watch_end2;   /* defined below (watch ranges) */
 static inline int watch_hit(uint32_t a);
 static void vs_put_block(uint32_t a, const uint8_t *src, uint32_t n);
@@ -663,11 +668,20 @@ static void vs_write16(uint32_t a, uint16_t v, int byte)
     default: break;
     }
 }
-/* the IOCS $F5 vector ($7D4) was written: keep the hook at the head */
+/* the IOCS $F5 vector ($7D4) was written.  The hook goes back to the head lazily, right
+ * before the next TRAP #15 runs (vs_keeper_check from the instruction hook): until then $7D4
+ * is plain memory, so a program that writes and reads it (memtest68k runs its patterns over
+ * the whole vector table, $BC included) sees what it wrote, while an IOCS call still finds
+ * the hook first. */
 static void vs_vector_written(uint32_t a)
 {
     if (!vs_hook_addr || vs_in_keeper || (a & ~3u) != 0x7D4) return;
-    if (!((a & 3) == 2 || (a & 3) == 3)) return;     /* act when the low word (or its low byte) lands */
+    vs_vec_pending = 1;
+}
+static void vs_keeper_check(void)
+{
+    vs_vec_pending = 0;
+    if (!vs_hook_addr || vs_in_keeper) return;
     uint32_t v = ((uint32_t)shadow[0x7D4] << 24) | ((uint32_t)shadow[0x7D5] << 16) | ((uint32_t)shadow[0x7D6] << 8) | shadow[0x7D7];
     if (v == vs_hook_addr || v == 0) return;
     vs_old_vec = v;
@@ -725,6 +739,7 @@ void emu68k_vscsi_stats(emu68k_vscsi_stats_t *s)
 static void vs_reset(void)
 {
     vs_gen++;
+    vs_vec_pending = 0;
     __atomic_store_n(&vs_state, VS_IDLE, __ATOMIC_RELEASE);
     memset(vs_regs, 0, sizeof vs_regs);
     vs_hook_addr = 0; vs_old_vec = 0;
