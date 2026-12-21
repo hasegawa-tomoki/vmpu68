@@ -561,7 +561,10 @@ fver, CTimer::Get ()->GetUptime (), fsum, ram_mb (), bus_mhz10 () / 10, bus_mhz1
         int ps  = (int) param_num (pParams, "psram", 0xFFFF);    if (ps != 0xFFFF && ps <= 12) { cfg_set_psram (ps); cfg_save (); }   // 0 = off, 1 = as much as fits, n = n MB; takes effect at the next machine reset
         if (mhz >= 0 || wb >= 0 || jit >= 0) vmpu68_apply_settings (mhz, wb, jit, TRUE);
         int sbrc = 0;
-        if (sb >= 0) sbrc = vmpu68_sramboot_set (sb, TRUE);
+        boolean sbforce = param_num (pParams, "force", 0) != 0;   // &force=1: overwrite another SRAM program (the Web UI asked the user)
+        if (sb >= 0) sbrc = vmpu68_sramboot_set (sb, TRUE, sbforce);
+        char sbhead[128] = "";
+        if (sbrc == -2) { char hx[50]; vmpu68_sramboot_head (hx, 16); strcpy (sbhead, ",\"error_code\":\"another_program\",\"sram_head\":\""); strcat (sbhead, hx); strcat (sbhead, "\""); }
         int smi = (int) param_num (pParams, "smi", 0xFFFF); if (smi == 0xFFFF) smi = -1; else smi = smi ? 1 : 0;
         int smirc = 0;
         if (smi >= 0) smirc = vmpu68_smi_set (smi, TRUE);   // core 2.x only (-1 on 1.x: reported, nothing changed)
@@ -572,9 +575,9 @@ fver, CTimer::Get ()->GetUptime (), fsum, ram_mb (), bus_mhz10 () / 10, bus_mhz1
             cfg_set_name (name); cfg_save ();
         }
         CString N; for (const char *q = cfg_name (); *q; q++) { if (*q == '"' || *q == '\\') N.Append ("\\"); char c[2] = { *q, 0 }; N.Append (c); }
-        Content.Format ("{\"ok\":%s,\"mhz_limit\":%u,\"wb\":%s,\"jit\":%s,\"sramboot\":%s,\"sramboot_state\":%d,\"smi\":%s,\"board\":%d,\"psram_present\":%s,\"onboard_mb\":%u,\"psram_mb\":%u,\"psram_cfg\":%u,\"exdtack\":%d,\"name\":\"%s\"%s%s}", (sbrc || smirc) ? "false" : "true", vmpu68_mhz_limit (), emu68k_wb_enabled () ? "true" : "false", jit_enabled () ? "true" : "false",
+        Content.Format ("{\"ok\":%s,\"mhz_limit\":%u,\"wb\":%s,\"jit\":%s,\"sramboot\":%s,\"sramboot_state\":%d,\"smi\":%s,\"board\":%d,\"psram_present\":%s,\"onboard_mb\":%u,\"psram_mb\":%u,\"psram_cfg\":%u,\"exdtack\":%d,\"name\":\"%s\"%s%s%s}", (sbrc || smirc) ? "false" : "true", vmpu68_mhz_limit (), emu68k_wb_enabled () ? "true" : "false", jit_enabled () ? "true" : "false",
                         cfg_sramboot () ? "true" : "false", vmpu68_sramboot_state (), hw_smi () ? "true" : "false", vmpu68_board_id (), hw_psram_present () ? "true" : "false", vmpu68_onboard_mb (), vmpu68_psram_mb (), cfg_psram (), vmpu68_exdtack (), (const char *) N,
-                        sbrc == -2 ? ",\"error\":\"another SRAM program is installed - the boot screen was not installed\"" : sbrc ? ",\"error\":\"SRAM write failed (X68000 off?)\"" : "",
+                        sbrc == -2 ? ",\"error\":\"another SRAM program is installed - the boot screen was not installed\"" : sbrc ? ",\"error\":\"SRAM write failed (X68000 off?)\"" : "", sbhead,
                         smirc == -1 ? ",\"error\":\"SMI is only on core 2.x boards\"" : smirc ? ",\"error\":\"the FPGA did not answer through SMI\"" : "");
     }
     else if (strcmp (pPath, "/api/mount") == 0)    // /api/mount?slot=<0-6>&path=/vscsi/x.hds[&ro=1]: virtual SCSI (vhd68-compatible)
