@@ -150,19 +150,19 @@ MC68000を取り外したらICソケットにVMPU68を装着します。BOOTHで
   
 <img src="docs/images/xvi.jpg" width="600">
 
-#### [CORE V2.1以降] ETDTACK信号の接続
+#### [CORE V2.1以降] EXDTACK信号の接続
 
 CORE V2.1以降の基板ではX68000のメイン基板上のEXDTACK信号をCORE V2.1に接続すると、VMPU68 COREに搭載したメモリをX68000のメインメモリとして使用できます。  
 接続は付属のICクリップでできます。開発環境ではICクリップで安定して動作していますが動作が不安定などあればメイン基板に半田付けした短いワイヤで接続してください。  
 
-▼CORE 2.1でのEXTDTACK信号ピン  
-<img src="docs/images/core2-1-extdtack.jpg" width="300">
+▼CORE 2.1でのEXDTACK信号ピン  
+<img src="docs/images/core2-1-exdtack.jpg" width="300">
   
 接続先はX68000 XVIであればメイン基板上のR24抵抗の右側の足もしくはIC34の11ピンです。ICクリップを使用する場合はR24抵抗の右側の足が使いやすいと思います。  
 
-<img src="docs/images/xvi-extdtack.jpg" width="600">
+<img src="docs/images/xvi-exdtack.jpg" width="600">
 
-EXTDTACK信号が正しく接続されていればWeb UIのメインメモリ設定が有効になります。
+EXDTACK信号が正しく接続されていればWeb UIのメインメモリ設定が有効になります。
 
 #### 起動
 
