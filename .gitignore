@@ -32,3 +32,6 @@ __pycache__/
 src/x68k/jitbench/*.bin
 src/x68k/jitbench/*.X
 *.vcd
+
+# IDE
+.idea/
